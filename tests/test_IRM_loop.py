@@ -23,12 +23,12 @@ soft_tree1 = SoftDecisionTree(args)
 soft_tree2 = SoftDecisionTree(args)
 #import pdb; pdb.set_trace()
 
-NUM_EPOCHS = 200
-#print("ERM Training")
-#for epoch in range(1,NUM_EPOCHS):
-    #soft_tree1.train_erm(erm_dataloader,epoch)
+NUM_EPOCHS = 100
+print("ERM Training")
+for epoch in range(1,NUM_EPOCHS):
+    soft_tree1.train_erm(erm_dataloader,epoch,fix_leaves=True)
 print("IRM Training")
 for epoch in range(1,NUM_EPOCHS+1):
-    soft_tree2.train_irm(envs,epoch,penalty_anneal_iters=0,l1_weight_feat=0.01,l1_weight_tree=0.1,phi_clip_val=1.,penalty_weight=1)
+    soft_tree2.train_irm(envs,epoch,penalty_anneal_iters=0,l1_weight_feat=0.01,l1_weight_tree=0.1,phi_clip_val=1.,penalty_weight=1,fix_leaves=True)
 
 #test soft_tree.phi to check that it learns properly

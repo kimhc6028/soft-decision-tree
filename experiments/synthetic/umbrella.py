@@ -11,11 +11,11 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score
 import pickle
-from generate_data import generate_and_save,func_stochastic,func_sigmoid
-from utils.general import FeatureMask, decision_tree_penalty,new_tree_penalty
+from generate_data import generate_and_save,func_stochastic
+from utils.general import FeatureMask, new_tree_penalty
 
 #LOADING DATA
-LOAD_NEW_DATA = True
+LOAD_NEW_DATA = False
 curr_dir = os.path.dirname(os.path.abspath(__file__))
 file_path = os.path.join(curr_dir,"data/umbrella_data.pickle")
 if os.path.exists(file_path) and not LOAD_NEW_DATA:
@@ -47,7 +47,10 @@ train_data_erm = train_data['erm_loader']
 X_train_raw,y_train_raw = train_data['raw_data']
 
 test_loader = test_data['erm_loader']
-val_loader = val_data['erm_loader']
+try:
+    val_loader = val_data['erm_loader']
+except:
+    pass
 X_test_raw,y_test_raw = test_data['raw_data']
 #best_params = None
 if best_params == None:
@@ -56,6 +59,7 @@ if best_params == None:
     best_l1_tree = 10
     best_penalty_weight = 1
     best_penalty_anneal = 50
+    best_num_epochs = 100
 else:
     print(f"best_params = {best_params}")
     best_lr = best_params['lr'] #0.1
@@ -63,12 +67,13 @@ else:
     best_l1_tree = best_params['l1_weight_tree'] #10
     best_penalty_weight = best_params['penalty_weight'] #1
     best_penalty_anneal = best_params['penalty_anneal_iters'] #95
+    best_num_epochs = best_params['num_epochs']
 
 tree_args_erm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
 tree_args_irm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
 
 #EXPERIMENT 1: soft tree (irm) vs soft tree (erm) vs hard tree vs random forest test accuracy
-def experiment_1(num_trials):
+def experiment_1(num_trials,fix_leaves=False,save_results=False):
     print("Running Experiment 1..")
     hard_tree,random_forest = DecisionTreeClassifier(max_depth=tree_args_erm.max_depth,random_state=0), RandomForestClassifier(n_estimators=10,random_state=0)
     hard_tree.fit(X_train_raw,y_train_raw)
@@ -80,16 +85,20 @@ def experiment_1(num_trials):
     erm_test_accuracy = []
     irm_test_accuracy = []
 
+    if fix_leaves:
+        tree_args_erm._set_even_leaf_dist()
+        tree_args_irm._set_even_leaf_dist()
+
     for trial in range(num_trials):
         soft_tree_erm = SoftDecisionTree(tree_args_erm)
         soft_tree_irm = SoftDecisionTree(tree_args_irm)
         print(f"ERM Training {trial+1}")
         for epoch in range(1,51):
-            soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree)
+            soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=fix_leaves)
         print(f"IRM Training {trial+1}")
         for epoch in range(1,101):
             soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.)
+                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves)
         
         erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
         irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
@@ -105,18 +114,88 @@ def experiment_1(num_trials):
 
     models = ['hard tree', 'random forest', 'soft tree (erm)', 'soft tree (irm)']
     acc = [100*tree_acc,100*forest_acc,np.mean(erm_test_accuracy),np.mean(irm_test_accuracy)]
-    with open(results_file_path,"wb") as file:
-        pickle.dump({'models':models,'accuracy':acc,'hard_tree':hard_tree},file)
+    if save_results:
+        with open(results_file_path,"wb") as file:
+            pickle.dump({'models':models,'accuracy':acc,'hard_tree':hard_tree},file)
 
     plt.bar(models,acc)
     plt.title("Umbrella Use Prediction")
     plt.xlabel("model")
     plt.ylabel("test accuracy (%)")
 
-    plot_file_path = os.path.join(curr_dir,'plots/umbrella-experiment-1')
-    plt.savefig(plot_file_path)
+    if save_results:
+        plot_file_path = os.path.join(curr_dir,'plots/umbrella-experiment-1')
+        plt.savefig(plot_file_path)
     plt.show()
 
+#FIXED LEAVES EXPERIMENT
+def fixed_leaves_exp(num_trials,leaf_tweaking_epochs=10,save_results=False,best_num_epochs=best_num_epochs):
+    """
+    Trains with the leaves fixed (i.e. their gradient is not computed and this parameter is not learned) for num_epochs
+    then learns the leaf parameters together with the other parameters for leaf_tweaking_epochs. I compare this approach 
+    with the standard approach for both erm and irm training.
+    """
+    
+    erm_test_accuracy = []
+    irm_test_accuracy = []
+    erm_test_accuracy_fixed = []
+    irm_test_accuracy_fixed = []
+    for fix_leaves in [False,True]:
+        if fix_leaves:
+            best_num_epochs = best_num_epochs-leaf_tweaking_epochs
+            tree_args_erm._set_even_leaf_dist()
+            tree_args_irm._set_even_leaf_dist()
+        for trial in range(num_trials):
+            soft_tree_erm = SoftDecisionTree(tree_args_erm)
+            print(f"ERM Training {trial+1}")
+            for epoch in range(1,best_num_epochs+1):
+                soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=fix_leaves)
+            if fix_leaves:
+                print(f"tweaking leaves..")
+                for epoch in range(best_num_epochs+1,best_num_epochs+leaf_tweaking_epochs+1):
+                    soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=False)
+                erm_test_accuracy_fixed.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+            else:
+                erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+            
+            soft_tree_irm = SoftDecisionTree(tree_args_irm)
+            print(f"IRM Training {trial+1}")
+            for epoch in range(1,best_num_epochs+1):
+                soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
+                                        l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves)
+            if fix_leaves:
+                print(f"tweaking leaves..")
+                for epoch in range(best_num_epochs+1,best_num_epochs+leaf_tweaking_epochs+1):
+                    soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
+                                        l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=False)
+                irm_test_accuracy_fixed.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+            else:
+                irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+
+    print(f"erm acc (not fixed): {np.mean(erm_test_accuracy):0.2f}%")
+    print(f"erm acc (fixed): {np.mean(erm_test_accuracy_fixed):0.2f}%")
+    print(f"irm acc (not fixed): {np.mean(irm_test_accuracy):0.2f}%")
+    print(f"irm acc (fixed): {np.mean(irm_test_accuracy_fixed):0.2f}%")
+
+    results_file_path = os.path.join(curr_dir,'results/fixed-leaves-experiment.pickle')
+
+    models = ['erm (not fixed)', 'erm (fixed)', 'irm (not fixed)', 'irm (fixed)']
+    acc = [np.mean(erm_test_accuracy),np.mean(erm_test_accuracy_fixed),np.mean(irm_test_accuracy),np.mean(irm_test_accuracy_fixed)]
+    if save_results:
+        with open(results_file_path,"wb") as file:
+            pickle.dump({'models':models,'accuracy':acc},file)
+
+    plt.bar(models,acc)
+    plt.title("Fixed Leaves Experiment")
+    plt.xlabel("model")
+    plt.ylabel("test accuracy (%)")
+
+    if save_results:
+        plot_file_path = os.path.join(curr_dir,'plots/fixed-leaves-experiment')
+        plt.savefig(plot_file_path)
+    plt.show()
+
+                  
 
 #EXPERIMENT 2: initialising feature mask weights and seeing how this affects learning and final accuracy
 def experiment_2(num_trials,init_weights:list,ideal_weight=np.array([1,1,0]),num_epochs=100):
@@ -261,7 +340,8 @@ def experiment_4(phi_weights:list):
     #plt.show()
 
 #RUN EXPERIMENTS HERE
-#experiment_1(10)
+#experiment_1(1,fix_leaves=True)
+fixed_leaves_exp(1)
 #experiment_2(10,init_weights=[torch.tensor([.5,.5,.5]),torch.tensor([0.,0.,0.]),torch.tensor([1.,1.,1.])])
 #experiment_3(10)
 """experiment_4(phi_weights=[torch.tensor([0.,0.,0.]),torch.tensor([0.,0.,1.]),
@@ -270,7 +350,7 @@ def experiment_4(phi_weights:list):
                           torch.tensor([1.,1.,0.]),torch.tensor([1.,1.,1.])])"""
 
 #PLOT GRAPHS HERE
-file_path = os.path.join(curr_dir,'results/umbrella-experiment-1.pickle')
+"""file_path = os.path.join(curr_dir,'results/umbrella-experiment-1.pickle')
 with open(file_path,"rb") as file:
     results = pickle.load(file)
 
@@ -306,6 +386,6 @@ def find_best_epoch(min_num=100,max_num=200):
     
     plot_file_path = os.path.join(curr_dir,'plots/training-curve')
     plt.savefig(plot_file_path)
-    plt.show()
+    plt.show()"""
 
 #find_best_epoch()
