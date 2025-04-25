@@ -85,7 +85,7 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False):
     erm_test_accuracy = []
     irm_test_accuracy = []
 
-    if fix_leaves:
+    if fix_leaves or True:
         tree_args_erm._set_even_leaf_dist()
         tree_args_irm._set_even_leaf_dist()
 
@@ -98,7 +98,7 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False):
         print(f"IRM Training {trial+1}")
         for epoch in range(1,101):
             soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves)
+                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves,grad_clip_val=10.)
         
         erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
         irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
@@ -340,8 +340,8 @@ def experiment_4(phi_weights:list):
     #plt.show()
 
 #RUN EXPERIMENTS HERE
-#experiment_1(1,fix_leaves=True)
-fixed_leaves_exp(1)
+experiment_1(1,fix_leaves=True)
+#fixed_leaves_exp(1)
 #experiment_2(10,init_weights=[torch.tensor([.5,.5,.5]),torch.tensor([0.,0.,0.]),torch.tensor([1.,1.,1.])])
 #experiment_3(10)
 """experiment_4(phi_weights=[torch.tensor([0.,0.,0.]),torch.tensor([0.,0.,1.]),

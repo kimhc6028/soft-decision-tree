@@ -12,7 +12,7 @@ from sklearn.preprocessing import MinMaxScaler
 
 class DataObject():
     def __init__(self,data,test_data=None):
-        if not test_data is None:
+        if test_data is not None:
             self.test_data = DataObject(test_data)
         else:
             self.test_data = None
@@ -89,11 +89,7 @@ def tune(input_dim,output_dim,data_object:DataObject,param_grid:dict,phi=None,sc
                     l1_weight_tree = params['l1_weight_tree']
                 except:
                     raise Exception(f"Expected possible values for penalty_anneal_iters, penalty_weight, l1_weight_feat and l1_weight_tree to be provided. Instead got {param_grid}.")
-                try:
-                    depth_discount_factor = params['depth_discount_factor']
-                except: 
-                    depth_discount_factor = 1
-                    pass
+               
                 try:
                     lmbda = params['lmbda']
                 except:
@@ -114,7 +110,7 @@ def tune(input_dim,output_dim,data_object:DataObject,param_grid:dict,phi=None,sc
                 soft_tree = SoftDecisionTree(tree_args)
                 for epoch in range(1,num_epochs+1):
                     soft_tree.train_irm(envs,epoch,print_progress=False,return_stats=False,penalty_weight=penalty_weight,penalty_anneal_iters=penalty_anneal_iters,
-                                         l1_weight_feat=l1_weight_feat,l1_weight_tree=l1_weight_tree,depth_discount_factor=depth_discount_factor,phi_clip_val=phi_clip_val)
+                                         l1_weight_feat=l1_weight_feat,l1_weight_tree=l1_weight_tree,phi_clip_val=phi_clip_val)
                 
                 num_envs,num_data = y_val_fold.shape
                 target_one_hot = torch.zeros(num_envs*num_data,tree_args.output_dim).to(soft_tree.args.device)

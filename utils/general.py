@@ -24,6 +24,19 @@ class SoftTreeArgs():
         else:
             self.phi = phi
 
+    def _set_even_leaf_dist(self,eps=0.0000001):
+        try:
+            assert self.output_dim == 2
+        except:
+            raise Exception(f"_set_even_leaf_dist only supports 2-dimensional distributions at this time. Received output_dim {self.output_dim}")
+        leaf_dist ={}
+        delta = 1/(2**self.max_depth-1)
+        for i in range(2**self.max_depth):
+            pos = 2**self.max_depth-1+i
+            leaf_dist[pos] = torch.tensor([0,torch.log(torch.tensor((1.-i*delta+eps)/(i*delta+eps)))]) #from (0,1) to (1,0)
+
+        self.leaf_dist = leaf_dist
+
 class PaddedTree():
     def __init__(self,feature,threshold,max_depth,dummy_nodes):
         self.feature = feature
