@@ -26,15 +26,33 @@ class MinMaxNormalisation(nn.Module):
         normalised_x = (x - self.min_val) / ((self.max_val - self.min_val)+degenerate) #no division by 0
         normalised_x = normalised_x * (self.feature_range[1] - self.feature_range[0]) + self.feature_range[0]
         return normalised_x
-    
+
+class BernoulliSampleStraightThrough(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,phi):
+        z = torch.bernoulli(phi)
+        ctx.save_for_backward(z)
+        return z.float()
+    @staticmethod
+    def backward(ctx,grad_output):
+        grad_phi = grad_output.clone()
+        return grad_phi
+
+
 class FeatureMask(nn.Module):
-    def __init__(self,input_dim,init_weight=None,random_seed=None):
+    """
+    selects the features of an input vector x according to Bernoulli
+    distributions with parameters given by phi (x and phi have the 
+    same length). phi is computed as a sigmoid funciton of some
+    weights w, to ensure that its entries are all within [0,1]
+    """
+    def __init__(self,input_dim,init_weight=None,random_seed=None,temp=2.):
         super(FeatureMask,self).__init__()
         if random_seed!=None:
             torch.manual_seed(random_seed)
         self.input_dim = input_dim
         if init_weight==None:
-            self.weight = nn.Parameter(torch.rand(input_dim))
+            self.weight = nn.Parameter(2*torch.rand(input_dim)-1.) #U[-1,1]
         else:
             try:
                 assert init_weight.shape[0]==input_dim
@@ -42,14 +60,24 @@ class FeatureMask(nn.Module):
             except:
                 raise Exception(f"Expected init_weight to be None or else a 1D tensor of size ({input_dim,}) since input_dim={input_dim}")
         self.layers = [self]
+        self.temp = temp
 
     def forward(self,x):
         try:
             assert x.shape[-1] == self.input_dim
         except:
             raise Exception(f"Expected x to be a tensor of shape (batch_size, {self.input_dim}).")
-        return nn.ReLU()(self.weight*x)
+        phi = torch.sigmoid(self.temp*self.weight)
+        z = BernoulliSampleStraightThrough.apply(phi)
+        self.z = z
+        return z*x #previously nn.ReLU()(self.weight*x). Do we now need ReLU? It's effect is to discount out of distribution samples i.e. features with  negative values
 
+    def sample_(self):
+        return BernoulliSampleStraightThrough.apply(torch.sigmoid(self.weight))
+    
+    def best_sample_(self):
+        return (self.weight>0.).float()
+    
 class MLPFeaturiser(nn.Module):
     def __init__(self,input_dim,output_dim,hidden_dims,init_layers=None):
         super(MLPFeaturiser,self).__init__()

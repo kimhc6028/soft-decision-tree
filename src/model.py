@@ -166,8 +166,8 @@ class SoftDecisionTree(nn.Module):
         self.module_list = nn.ModuleList()
         self.param_list = nn.ParameterList()
         self.leaf_params = nn.ParameterList()
-        if include_featuriser: 
-            self.param_list.extend([param.data for param in self.phi.parameters()])
+        if include_featuriser:
+            self.param_list.extend([module.weight for module in self.phi.layers])
             #self.module_list.extend(self.phi.layers) instead, I access self.phi.layers directly for the l1_loss
         while nodes:
             node = nodes.pop(0)
@@ -179,8 +179,12 @@ class SoftDecisionTree(nn.Module):
                 beta = node.beta
                 nodes.append(node.left) #change to append node.left first and then node.right after 
                 nodes.append(node.right)
-                self.param_list.append(beta)
+                #self.param_list.append(beta)
+                self.param_list.append(fc.weight)
+                self.param_list.append(fc.bias)
                 self.module_list.append(fc)
+
+        self.param_list.extend(self.leaf_params)
 
     def train_erm(self, train_loader, epoch, print_progress=True,return_stats=False,l1_weight_tree=0,fix_leaves=False):
         self.train()
@@ -329,13 +333,13 @@ class SoftDecisionTree(nn.Module):
             self.optimizer.zero_grad()
             loss.backward()
             if grad_clip_val is not None:
-                nn.utils.clip_grad_norm_(self.parameters(),grad_clip_val)
+                nn.utils.clip_grad_norm_(self.param_list,grad_clip_val)
             self.optimizer.step()
             grad_norm = 0.
             with torch.no_grad():
-                grad_norm += nn.utils.clip_grad_norm_(self.parameters(),float('inf'),norm_type=2)
+                grad_norm += nn.utils.clip_grad_norm_(self.param_list,float('inf'),norm_type=2)
                 if phi_clip_val!=None:
-                    list(self.phi.parameters())[-1].data.clamp_(0,phi_clip_val)
+                    self.phi.weight.data.clamp_(0,phi_clip_val)
 
             pred = output.data.max(1)[1].to(self.args.device) # get the index of the max log-probability
             correct = (pred==target.data.view(-1)).cpu().sum()

@@ -54,10 +54,10 @@ except:
 X_test_raw,y_test_raw = test_data['raw_data']
 #best_params = None
 if best_params == None:
-    best_lr = 1
-    best_l1_feat = 10 #1?
-    best_l1_tree = 10
-    best_penalty_weight = 1
+    best_lr = 0.1
+    best_l1_feat = 1 #1?
+    best_l1_tree = 1
+    best_penalty_weight = 10
     best_penalty_anneal = 50
     best_num_epochs = 100
 else:
@@ -69,13 +69,10 @@ else:
     best_penalty_anneal = best_params['penalty_anneal_iters'] #95
     best_num_epochs = best_params['num_epochs']
 
-tree_args_erm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
-tree_args_irm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
-
 #EXPERIMENT 1: soft tree (irm) vs soft tree (erm) vs hard tree vs random forest test accuracy
-def experiment_1(num_trials,fix_leaves=False,save_results=False):
+def experiment_1(num_trials,fix_leaves=False,save_results=False,max_depth=3):
     print("Running Experiment 1..")
-    hard_tree,random_forest = DecisionTreeClassifier(max_depth=tree_args_erm.max_depth,random_state=0), RandomForestClassifier(n_estimators=10,random_state=0)
+    hard_tree,random_forest = DecisionTreeClassifier(max_depth=max_depth,random_state=0), RandomForestClassifier(n_estimators=10,random_state=0)
     hard_tree.fit(X_train_raw,y_train_raw)
     random_forest.fit(X_train_raw,y_train_raw)
 
@@ -85,20 +82,22 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False):
     erm_test_accuracy = []
     irm_test_accuracy = []
 
-    if fix_leaves or True:
-        tree_args_erm._set_even_leaf_dist()
-        tree_args_irm._set_even_leaf_dist()
-
     for trial in range(num_trials):
+        tree_args_erm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
+        tree_args_irm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
+        if fix_leaves or True:
+            tree_args_erm.set_even_leaf_dist_()
+            tree_args_irm.set_even_leaf_dist_()
         soft_tree_erm = SoftDecisionTree(tree_args_erm)
         soft_tree_irm = SoftDecisionTree(tree_args_irm)
         print(f"ERM Training {trial+1}")
         for epoch in range(1,51):
             soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=fix_leaves)
+            
         print(f"IRM Training {trial+1}")
         for epoch in range(1,101):
             soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves,grad_clip_val=10.)
+                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves,grad_clip_val=50.)
         
         erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
         irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
@@ -118,7 +117,8 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False):
         with open(results_file_path,"wb") as file:
             pickle.dump({'models':models,'accuracy':acc,'hard_tree':hard_tree},file)
 
-    plt.bar(models,acc)
+    colours = ['green','red','orange','blue']
+    plt.bar(models,acc,color=colours)
     plt.title("Umbrella Use Prediction")
     plt.xlabel("model")
     plt.ylabel("test accuracy (%)")
@@ -141,11 +141,12 @@ def fixed_leaves_exp(num_trials,leaf_tweaking_epochs=10,save_results=False,best_
     erm_test_accuracy_fixed = []
     irm_test_accuracy_fixed = []
     for fix_leaves in [False,True]:
-        if fix_leaves:
-            best_num_epochs = best_num_epochs-leaf_tweaking_epochs
-            tree_args_erm._set_even_leaf_dist()
-            tree_args_irm._set_even_leaf_dist()
         for trial in range(num_trials):
+            tree_args_erm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
+            tree_args_irm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
+            if fix_leaves:
+                tree_args_erm.set_even_leaf_dist_()
+                tree_args_irm.set_even_leaf_dist_()
             soft_tree_erm = SoftDecisionTree(tree_args_erm)
             print(f"ERM Training {trial+1}")
             for epoch in range(1,best_num_epochs+1):
@@ -185,7 +186,8 @@ def fixed_leaves_exp(num_trials,leaf_tweaking_epochs=10,save_results=False,best_
         with open(results_file_path,"wb") as file:
             pickle.dump({'models':models,'accuracy':acc},file)
 
-    plt.bar(models,acc)
+    colours = ['green','red','orange','blue']
+    plt.bar(models,acc,color=colours)
     plt.title("Fixed Leaves Experiment")
     plt.xlabel("model")
     plt.ylabel("test accuracy (%)")
@@ -197,67 +199,69 @@ def fixed_leaves_exp(num_trials,leaf_tweaking_epochs=10,save_results=False,best_
 
                   
 
-#EXPERIMENT 2: initialising feature mask weights and seeing how this affects learning and final accuracy
-def experiment_2(num_trials,init_weights:list,ideal_weight=np.array([1,1,0]),num_epochs=100):
-    """
-    Takes a list (init_weights) of 1D tensors of size input_dim. These are passed as the initial
-    weights of a feature mask for a soft decision tree which is then trained for num_epochs epochs.
-    The softmax-negative-cross-entropy loss between the learned weights and ideal_weights is
-    calculated after each epoch. After num_epochs, the test accuracy is also calculated.
-    """
+#EXPERIMENT 2: tracking the evolution of the learnable weights (phi, inner node weights and leaf weights) over the course of training
+ideal_phi = torch.tensor([1.,1.,0])
+ideal_node_weights = [torch.tensor([0.,1.,0.]),torch.tensor([1.,0.,0.]),None,None,torch.tensor([1.,0.,0.]),None,None]             
+ideal_node_bias = [torch.tensor(0.),torch.tensor(0.2),None,None,torch.tensor(0.5),None,None]
+ideal_leaf_dist = [torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.6/(1-0.6)))]),torch.tensor([0.,torch.log(torch.tensor(0.9/(1-0.9)))]),
+                torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))])] #logits to be passed to a softmax operator can be compressed to just their difference (p-q)
+
+tree_args = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
+def learnable_params(num_epochs=100,even_leaf_dist=True,tree_args=tree_args,train_type='irm',save_=False,open_=False):
+    path = os.path.join(curr_dir,'results/parameter-values.pickle')
+    if open_:
+        try:
+            with open(path,"rb") as file:
+                param_vals = pickle.load(file)
+            return param_vals
+        except:
+            pass
 
     print("Running Experiment 2..")
 
-    irm_test_accuracy = []
-    weight_loss = []
-    figure = plt.figure()
-    num_plots = len(init_weights)
-    for i,w in enumerate(init_weights):
-        phi = FeatureMask(input_dim=3,init_weight=nn.Parameter(w))
-        tree_args = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1,phi=phi)
 
-        acc = []
-        loss = [[] for _ in range(num_epochs)]
-        for trial in range(num_trials):
-            soft_tree_irm = SoftDecisionTree(tree_args)
-            print(f"IRM Training {trial+1}")
-            for epoch in range(1,num_epochs+1):
-                soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                        l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight)
-                learned_weight = soft_tree_irm.phi.weight.detach().cpu().numpy()
+    soft_tree = SoftDecisionTree(tree_args)
 
-                #computing softmax and then negative cross-entropy
-                learned_prob = np.exp(learned_weight-np.max(learned_weight))/np.exp(learned_weight-np.max(learned_weight)).sum()
-                ideal_prob = np.exp(ideal_weight-np.max(ideal_weight))/np.exp(ideal_weight-np.max(ideal_weight)).sum()
-                nce = -np.sum(learned_prob*np.log(ideal_prob))
+    if even_leaf_dist:
+        tree_args.set_even_leaf_dist_()
 
-                loss[epoch-1].append(nce)
-           
-            acc.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+    phi_vals = [torch.sigmoid(soft_tree.phi.weight)]
+    node_weight_vals = [[fc.weight for fc in soft_tree.module_list]]
+    node_bias_vals = [[fc.bias for fc in soft_tree.module_list]]
+    leaf_dist_vals = [[param for param in soft_tree.leaf_params]]
 
-        weight_loss.append(np.mean(loss,axis=1))
-        irm_test_accuracy.append(np.mean(acc))
+    for epoch in range(1,num_epochs+1):
+        if train_type=='irm':
+            soft_tree.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=0.,
+                                        l1_weight_tree=0.,penalty_weight=best_penalty_weight)
+        elif train_type=='erm':
+            soft_tree.train_erm(train_data_erm,epoch)
 
-        #plotting epochs vs weight loss
-        figure.add_subplot(1,num_plots,i+1)
-        plt.plot([1.*i for i in range(1,num_epochs+1)],np.mean(loss,axis=1))
-        plt.xlabel('epoch')
-        plt.ylabel('feature weight loss (nce)')
+        phi_vals.append(torch.sigmoid(soft_tree.phi.weight))
+        node_weight_vals.append([fc.weight for fc in soft_tree.module_list])
+        node_bias_vals.append([fc.bias for fc in soft_tree.module_list])
+        leaf_dist_vals.append([param for param in soft_tree.leaf_params])
     
-    results_file_path = os.path.join(curr_dir,'results/umbrella-experiment-1.pickle')
-    with open(results_file_path,"wb") as file:
-        pickle.dump({'weight_loss':weight_loss,'irm_test_accuracy':irm_test_accuracy},file)
-
-    plot_file_path = os.path.join(curr_dir,'plots/umbrella-experiment-2')
-    plt.savefig(plot_file_path)
-    plt.show()
-
+    param_vals = {'phi':phi_vals,'node_weight':node_weight_vals,'node_bias':node_bias_vals,'leaf_dist':leaf_dist_vals}
+    if save_:
+        try:
+            with open(path,"wb") as f:
+                pickle.dump(param_vals,f)
+        except:
+            import pdb;pdb.set_trace()
+    return param_vals
+    
 
 #EXPERIMENT 3: graphing test accuracy against penalty_anneal_iters
-def experiment_3(num_trials,anneal_list=[i for i in range(0,110,10)],num_epochs=100):
+def experiment_3(num_trials,anneal_list=[i for i in range(0,110,10)],num_epochs=100,fix_leaves=False):
     print("Running Experiment 3..")
     irm_test_accuracy = [[] for _ in anneal_list]
     for trial in range(num_trials):
+        tree_args_erm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=0.1,max_depth=3,log_interval=1)
+        tree_args_irm = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
+        if fix_leaves or True:
+            tree_args_erm.set_even_leaf_dist_()
+            tree_args_irm.set_even_leaf_dist_()
         print(f"IRM Training {trial+1}")
         for id,anneal in enumerate(anneal_list):
             soft_tree_irm = SoftDecisionTree(tree_args_irm)
@@ -290,7 +294,7 @@ def experiment_4(phi_weights:list):
     init_beta = {}
 
     weight_values = [torch.tensor([0.,1.,0.]),torch.tensor([1.,0.,0.]),None,None,torch.tensor([1.,0.,0.]),None,None]             
-    bias_values = [torch.tensor(0.),torch.tensor(0.2),None,None,torch.tensor(0.5),None,None,None,None,None,None,None,None,None,None]
+    bias_values = [torch.tensor(0.),torch.tensor(0.2),None,None,torch.tensor(0.5),None,None]
     beta_values = [torch.tensor(1.) for _ in range(7)]
 
     leaf_dist = [torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.1/(1-0.1)))]),torch.tensor([0.,torch.log(torch.tensor(0.6/(1-0.6)))]),torch.tensor([0.,torch.log(torch.tensor(0.9/(1-0.9)))]),
@@ -340,9 +344,8 @@ def experiment_4(phi_weights:list):
     #plt.show()
 
 #RUN EXPERIMENTS HERE
-experiment_1(1,fix_leaves=True)
+#experiment_1(10,fix_leaves=False,save_results=True)
 #fixed_leaves_exp(1)
-#experiment_2(10,init_weights=[torch.tensor([.5,.5,.5]),torch.tensor([0.,0.,0.]),torch.tensor([1.,1.,1.])])
 #experiment_3(10)
 """experiment_4(phi_weights=[torch.tensor([0.,0.,0.]),torch.tensor([0.,0.,1.]),
                           torch.tensor([0.,1.,0.]),torch.tensor([0.,1.,1.]),
@@ -350,6 +353,19 @@ experiment_1(1,fix_leaves=True)
                           torch.tensor([1.,1.,0.]),torch.tensor([1.,1.,1.])])"""
 
 #PLOT GRAPHS HERE
+params = learnable_params(num_epochs=100,save_=True,open_=True)
+x_1 = []
+x_2 = []
+x_3 = []
+for phi in params['phi']:
+    x_1.append(phi[0].item())
+    x_2.append(phi[1].item())
+    x_3.append(phi[2].item())
+
+plt.scatter(x_1,x_2,linestyle='dotted')
+plt.scatter([1.],[1.])
+plt.show()
+
 """file_path = os.path.join(curr_dir,'results/umbrella-experiment-1.pickle')
 with open(file_path,"rb") as file:
     results = pickle.load(file)

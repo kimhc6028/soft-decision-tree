@@ -108,9 +108,9 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.pa
 
 
     for trial in range(num_trials):
-        tree_args = SoftTreeArgs(input_dim=13,output_dim=2,batch_size=20,lr=0.1,max_depth=max_depth,log_interval=1,device='cpu')
+        tree_args = SoftTreeArgs(input_dim=13,output_dim=2,batch_size=20,lr=0.01,max_depth=max_depth,log_interval=1,device='cpu')
         if fix_leaves:
-            tree_args._set_even_leaf_dist()
+            tree_args.set_even_leaf_dis_()
 
         soft_tree_erm = SoftDecisionTree(tree_args)
         soft_tree_irm = SoftDecisionTree(tree_args)
@@ -118,8 +118,7 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.pa
         print(f"ERM Training {trial+1}")
         for epoch in range(1,201):
             soft_tree_erm.train_erm(train_loader,epoch,l1_weight_tree=0.1,fix_leaves=fix_leaves)
-            if epoch == 50:
-                import pdb;pdb.set_trace()
+
         print(f"IRM Training {trial+1}")
         for epoch in range(1,201):
             soft_tree_irm.train_irm(train_envs,epoch,penalty_anneal_iters=50,l1_weight_feat=10.,
@@ -143,8 +142,9 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.pa
     if save_results:
         with open(results_file_path,"wb") as file:
             pickle.dump({'models':models,'accuracy':acc,'hard_tree':hard_tree},file)
-
-    plt.bar(models,acc)
+    
+    colours = ['green','red','orange','blue']
+    plt.bar(models,acc,color=colours)
     plt.title("Heart Disease Prediction")
     plt.xlabel("model")
     plt.ylabel("test accuracy (%)")

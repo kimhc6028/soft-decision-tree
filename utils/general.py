@@ -24,7 +24,7 @@ class SoftTreeArgs():
         else:
             self.phi = phi
 
-    def _set_even_leaf_dist(self,eps=0.0000001):
+    def set_even_leaf_dist_(self,eps=0.0000001):
         try:
             assert self.output_dim == 2
         except:
@@ -138,7 +138,8 @@ def decision_tree_penalty(soft_tree, X, y, depth_discount_factor=1):
 
 def new_tree_penalty(soft_tree,X,y):
     """this computes an optimal hard decision tree given data and target and then computes
-    the soft_tree loss (over X) wrt target values computed from the hard tree. """
+    the soft_tree loss (over X) wrt target values computed from the hard tree. Note that phi
+    is applied to the data X in train_irm before it is passed to this function."""
     tree_classifier = DecisionTreeClassifier(max_depth=soft_tree.args.max_depth,random_state=0) #important to fix random state so in the case where features tie, we always get the same tree structure.
     if type(X) == torch.Tensor:
         X = X.detach().cpu().numpy()
@@ -152,7 +153,7 @@ def new_tree_penalty(soft_tree,X,y):
     batch_size = y.shape[0]
     soft_tree.define_extras(batch_size)
     try:
-        loss,output,C = soft_tree.cal_loss(X,y,include_featuriser=False)
+        loss,output,C = soft_tree.cal_loss(X,y,include_featuriser=False) #false because phi has already been applied to X
     except:
         import pdb; pdb.set_trace()
     #TQ = torch.bmm(y.clone().view(batch_size, 1, soft_tree.args.output_dim).to(output.dtype), torch.log(output).clone().view(batch_size, soft_tree.args.output_dim, 1)).view(-1,1)
