@@ -344,7 +344,7 @@ def experiment_4(phi_weights:list):
     #plt.show()
 
 #RUN EXPERIMENTS HERE
-#experiment_1(10,fix_leaves=False,save_results=True)
+experiment_1(10,fix_leaves=False,save_results=True)
 #fixed_leaves_exp(1)
 #experiment_3(10)
 """experiment_4(phi_weights=[torch.tensor([0.,0.,0.]),torch.tensor([0.,0.,1.]),

@@ -2,6 +2,7 @@ import os
 import time
 
 import pickle
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -116,7 +117,8 @@ class SoftDecisionTree(nn.Module):
         
         self.collect_parameters() ##collect parameters and modules under root node
         #self.optimizer = optim.Adam(self.parameters(),lr=self.args.lr)
-        self.optimizer = optim.SGD(self.parameters(), lr=self.args.lr, momentum=self.args.momentum)
+        self.optimizer = optim.SGD(self.param_list, lr=self.args.lr, momentum=self.args.momentum)
+        self.phi_optimizer = optim.SGD(self.phi_params,lr=self.args.lr,momentum=self.args.momentum)
         self.test_acc = []
         self.define_extras(self.args.batch_size)
         self.best_accuracy = 0.0
@@ -166,8 +168,10 @@ class SoftDecisionTree(nn.Module):
         self.module_list = nn.ModuleList()
         self.param_list = nn.ParameterList()
         self.leaf_params = nn.ParameterList()
+        self.phi_params = nn.ParameterList()
         if include_featuriser:
-            self.param_list.extend([module.weight for module in self.phi.layers])
+            self.phi_params.extend([module.weight for module in self.phi.layers])
+            #self.param_list.extend([module.weight for module in self.phi.layers])
             #self.module_list.extend(self.phi.layers) instead, I access self.phi.layers directly for the l1_loss
         while nodes:
             node = nodes.pop(0)
@@ -261,13 +265,18 @@ class SoftDecisionTree(nn.Module):
         NUM_BATCHES = min([len(e) for e in envs])
         num_envs = len(envs)
         start_time = time.time()
-        total_loss = 0.
+
+        batch_loss = []
+        Z = []
         for batch_idx in range(1,NUM_BATCHES+1):
+            self.phi.sample_()
+            Z.append(self.phi.z) 
             batch_data = []
             batch_target = []
             penalty = torch.tensor(0.).to(self.args.device)
             for e in envs:
                 data,target = next(iter(e))
+                num_feats = data.shape[-1]
                 batch_data.append(data)
                 batch_target.append(target)
                 if epoch > penalty_anneal_iters:
@@ -299,7 +308,9 @@ class SoftDecisionTree(nn.Module):
             self.target_onehot.scatter_(1, target_, 1.)
 
             train_loss,output,C = self.cal_loss(data,self.target_onehot)
-            total_loss+= train_loss
+            avg_penalty = penalty_weight*penalty/(num_envs)
+            batch_loss.append(train_loss+avg_penalty)
+
             train_loss+= C            
             #featuriser regularisation
             l1_loss_feat = torch.tensor(0.).to(self.args.device)
@@ -317,7 +328,7 @@ class SoftDecisionTree(nn.Module):
                 for w in fc.weight:
                     l1_loss_tree += torch.norm(w,p=1)
 
-            avg_penalty = penalty_weight*penalty/(num_envs)
+            
 
             loss = train_loss + avg_penalty + l1_weight_feat*l1_loss_feat + l1_weight_tree*l1_loss_tree
             
@@ -354,8 +365,24 @@ class SoftDecisionTree(nn.Module):
                     #formatted_accuracy = "%, ".join(list(map(lambda acc: f"{acc.item():.2f}",accuracy)))
                     print(f"""Train Epoch: {epoch} [{num_data_processed}/{total_data} ({100.*batch_idx/NUM_BATCHES:.0f}%)]\t Train Loss: {train_loss.data.item():.4f}, Avg Penalty: {avg_penalty.data.item():.4f}, L1 Feat Loss: {(l1_weight_feat*l1_loss_feat).data.item():.2f}, L1 Tree Loss: {(l1_weight_tree*l1_loss_tree).data.item():.2f}, Accuracy: {correct.sum().item()}/{batch_size*num_envs} ({100.*correct.sum().item()/(batch_size*num_envs):.2f})% Time Elapsed:{end_time-start_time:.2f}s, Grad Norm: {grad_norm:.2f}""")
                     start_time = time.time()
+        
+        #updating phi
+        Z = torch.stack(Z)
+        batch_loss = torch.stack(batch_loss)
+        grad = []
+        for ft in range(num_feats):
+            one_indices = torch.where(Z[:,ft]==1)
+            zero_indices = torch.where(Z[:,ft]==0)
+            if one_indices.numel() and zero_indices.numel():
+                grad.append(torch.mean(batch_loss[one_indices])-torch.mean(batch_loss[zero_indices]))
+            else:
+                grad.append(torch.tensor(0.))
+        grad = torch.stack(grad)
+        self.phi.grad.data.clamp_(grad,grad)
+        self.phi_optimizer.step()
+
         if return_stats:
-            return {'loss':total_loss/NUM_BATCHES, 'acc':accuracy}
+            return {'loss':np.mean(batch_loss), 'acc':accuracy}
         end_time = time.time()
 
     def test_(self, test_loader,print_result=True,return_stats=False):

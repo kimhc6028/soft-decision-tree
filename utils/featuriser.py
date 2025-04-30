@@ -61,19 +61,20 @@ class FeatureMask(nn.Module):
                 raise Exception(f"Expected init_weight to be None or else a 1D tensor of size ({input_dim,}) since input_dim={input_dim}")
         self.layers = [self]
         self.temp = temp
+        self.phi = torch.sigmoid(self.temp*self.weight)
+        self.sample_()
 
     def forward(self,x):
         try:
             assert x.shape[-1] == self.input_dim
         except:
             raise Exception(f"Expected x to be a tensor of shape (batch_size, {self.input_dim}).")
-        phi = torch.sigmoid(self.temp*self.weight)
-        z = BernoulliSampleStraightThrough.apply(phi)
-        self.z = z
-        return z*x #previously nn.ReLU()(self.weight*x). Do we now need ReLU? It's effect is to discount out of distribution samples i.e. features with  negative values
+        
+        return self.z*x #previously nn.ReLU()(self.weight*x). Do we now need ReLU? It's effect is to discount out of distribution samples i.e. features with  negative values
 
     def sample_(self):
-        return BernoulliSampleStraightThrough.apply(torch.sigmoid(self.weight))
+        self.z = BernoulliSampleStraightThrough.apply(self.phi)
+        
     
     def best_sample_(self):
         return (self.weight>0.).float()
