@@ -46,13 +46,15 @@ class FeatureMask(nn.Module):
     same length). phi is computed as a sigmoid funciton of some
     weights w, to ensure that its entries are all within [0,1]
     """
-    def __init__(self,input_dim,init_weight=None,random_seed=None,temp=2.):
+    def __init__(self,input_dim,init_weight=None,random_seed=None,temp=1.,device='cpu'):
         super(FeatureMask,self).__init__()
+        self.device = device
         if random_seed!=None:
             torch.manual_seed(random_seed)
         self.input_dim = input_dim
         if init_weight==None:
-            self.weight = nn.Parameter(2*torch.rand(input_dim)-1.) #U[-1,1]
+            #self.weight = nn.Parameter(2*torch.rand(input_dim)-1.).to(device) #U[-1,1]
+            self.weight = torch.full((input_dim,),0.).to(device)
         else:
             try:
                 assert init_weight.shape[0]==input_dim
@@ -61,23 +63,18 @@ class FeatureMask(nn.Module):
                 raise Exception(f"Expected init_weight to be None or else a 1D tensor of size ({input_dim,}) since input_dim={input_dim}")
         self.layers = [self]
         self.temp = temp
-        self.phi = torch.sigmoid(self.temp*self.weight)
         self.sample_()
 
-    def forward(self,x):
-        try:
-            assert x.shape[-1] == self.input_dim
-        except:
-            raise Exception(f"Expected x to be a tensor of shape (batch_size, {self.input_dim}).")
-        
+    def forward(self,x):        
         return self.z*x #previously nn.ReLU()(self.weight*x). Do we now need ReLU? It's effect is to discount out of distribution samples i.e. features with  negative values
 
     def sample_(self):
-        self.z = BernoulliSampleStraightThrough.apply(self.phi)
+        self.phi = torch.sigmoid(self.temp*self.weight)
+        self.z = BernoulliSampleStraightThrough.apply(self.phi).to(self.device)
         
     
     def best_sample_(self):
-        return (self.weight>0.).float()
+        self.z = (self.weight>0.).float().to(self.device)
     
 class MLPFeaturiser(nn.Module):
     def __init__(self,input_dim,output_dim,hidden_dims,init_layers=None):

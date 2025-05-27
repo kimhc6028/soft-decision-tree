@@ -15,27 +15,79 @@ from sklearn.metrics import accuracy_score
 from sklearn.preprocessing import MinMaxScaler
 import pickle 
   
-# fetch dataset 
-heart_disease = fetch_ucirepo(id=45) 
-  
+curr_dir = os.path.dirname(os.path.abspath(__file__))
+heart_disease = fetch_ucirepo(id=45)
+column_header = list(heart_disease.data.headers) 
+DF = []
+
+for file in ['processed-data/processed.cleveland.data','processed-data/processed.hungarian.data',
+             'processed-data/processed.switzerland.data','processed-data/processed.va.data']:
+    file_path = os.path.join(curr_dir,file)
+    print(file_path)
+    DF.append(pd.read_csv(file_path,sep=',',header=None,names=column_header,na_values='?'))
+
+
+#visualising missing data
+num_missing_data = {}
+for ft in column_header:
+    num = []
+    for i in range(4):
+        num.append(DF[i][ft].isna().sum())
+    num_missing_data[ft] = num 
+
+print("Missing Data Count")
+print(pd.DataFrame(num_missing_data))
+
+#dealing with missing values
+cols_to_drop = ['slope','ca','thal']
+for df in DF:
+    df.drop(inplace=True,columns=cols_to_drop)
+
+int_cols = ['trestbps','chol','thalach','oldpeak']
+cat_cols = ['fbs','restecg','exang']
+
+for df in DF:
+    mean = df[int_cols].mean()
+    #mode = df[cat_cols].mode()
+
+    df.loc[:,int_cols] = df[int_cols].fillna(mean)
+    df.loc[:,cat_cols] = df[cat_cols].fillna(-1)
+    print(df.describe())
+    print(f"number of missing values = {df.isna().sum().sum()}")
+
 # data (as pandas dataframes) 
-X = heart_disease.data.features 
-y = heart_disease.data.targets 
+#TRAIN_DF = [df.sample(frac=0.8,random_state=0) for df in DF]
+#VAL_DF = [df.drop(TRAIN_DF[i].index) for i,df in enumerate(DF)]
+TRAIN_DF = DF[:3]
+VAL_DF = DF[3:]
 
-df = pd.concat([X,y],axis=1)
-df.dropna(inplace=True)
-print(df.describe())
+y_train_envs = [(df[['num']] != 0).astype(int).values for df in TRAIN_DF]
+X_train_envs = [df.drop(columns='num').values for df in TRAIN_DF]
+scaler = MinMaxScaler()
+X_train_raw = scaler.fit_transform(np.concatenate(X_train_envs))
+y_train_raw = np.concatenate(y_train_envs)
+X_train_envs = [scaler.transform(X) for X in X_train_envs]
 
-train_df = df.sample(frac=0.8,random_state=0)
-val_df = df.drop(train_df.index)
+#to tensor
+X_train_envs = [torch.tensor(X).float() for X in X_train_envs]
+y_train_envs = [torch.tensor(y) for y in y_train_envs if torch.tensor(y).numel()>0]
+train_envs = [DataLoader(TensorDataset(X,y),batch_size=50) for X,y in zip(X_train_envs,y_train_envs)]
 
-# metadata 
-#print(heart_disease.metadata.keys()) 
-  
-# variable information 
-#print(heart_disease.variables) 
+X_train_tensor = torch.tensor(X_train_raw).float()
+y_train_tensor = torch.tensor(y_train_raw)
+train_loader = DataLoader(TensorDataset(X_train_tensor,y_train_tensor),batch_size=50)
 
-#format data
+#val
+X_val_envs = [df.drop(columns='num').values for df in VAL_DF]
+y_val_envs = [(df[['num']] != 0).astype(int).values for df in VAL_DF]
+X_val_raw = scaler.transform(np.concatenate(X_val_envs))
+y_val_raw = np.concatenate(y_val_envs)
+
+X_val_tensor = torch.tensor(X_val_raw).float()
+y_val_tensor = torch.tensor(y_val_raw)
+val_loader = DataLoader(TensorDataset(X_val_tensor,y_val_tensor),batch_size=50)
+#import pdb; pdb.set_trace()
+"""
 def make_envs(train_df,batch_size=20,scaler=MinMaxScaler()):
     y = (train_df[['num']] != 0).astype(int)
     X_ = train_df.drop(columns=['num']).copy()
@@ -92,7 +144,7 @@ scaler = train_data['scaler']
 
 val_data = make_envs(val_df,scaler=scaler)
 val_loader = val_data['erm_loader']
-X_val_raw,y_val_raw = val_data['raw_data']
+X_val_raw,y_val_raw = val_data['raw_data']"""
 
 def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.path.dirname(os.path.abspath(__file__)),max_depth=2):
     print("Running Experiment 1..")
@@ -108,22 +160,23 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.pa
 
 
     for trial in range(num_trials):
-        tree_args = SoftTreeArgs(input_dim=13,output_dim=2,batch_size=20,lr=0.01,max_depth=max_depth,log_interval=1,device='cpu')
-        if fix_leaves:
-            tree_args.set_even_leaf_dis_()
+        tree_args = SoftTreeArgs(input_dim=10,output_dim=2,batch_size=20,lr=0.01,max_depth=max_depth,log_interval=1,device='cpu')
+        tree_args.set_even_leaf_dist_()
 
         soft_tree_erm = SoftDecisionTree(tree_args)
         soft_tree_irm = SoftDecisionTree(tree_args)
         
         print(f"ERM Training {trial+1}")
-        for epoch in range(1,201):
-            soft_tree_erm.train_erm(train_loader,epoch,l1_weight_tree=0.1,fix_leaves=fix_leaves)
+        for epoch in range(1,101):
+            #soft_tree_erm.train_erm(train_loader,epoch,l1_weight_tree=0.1,fix_leaves=fix_leaves)
+            pass
 
         print(f"IRM Training {trial+1}")
-        for epoch in range(1,201):
-            soft_tree_irm.train_irm(train_envs,epoch,penalty_anneal_iters=50,l1_weight_feat=10.,
-                                    l1_weight_tree=1.,penalty_weight=1.,phi_clip_val=1.,fix_leaves=fix_leaves,grad_clip_val=50.)
+        for epoch in range(1,101):
+            #soft_tree_irm.train_new(train_loader,train_envs,epoch,l1_weight_tree=1.,penalty_anneal_iters=10,mask_lr=1.)
+            soft_tree_irm.train_irm(train_envs,epoch,l1_weight_tree=1.,penalty_anneal_iters=10,penalty_weight=10)
         
+        soft_tree_irm.mask.best_sample_()
         erm_test_accuracy.append(soft_tree_erm.test_(val_loader,print_result=False,return_stats=True)['acc'])
         irm_test_accuracy.append(soft_tree_irm.test_(val_loader,print_result=False,return_stats=True)['acc'])
         
@@ -154,4 +207,4 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,curr_dir = os.pa
         plt.savefig(plot_file_path)
     plt.show()
 
-experiment_1(10,fix_leaves=False)
+experiment_1(1,fix_leaves=False,max_depth=3,save_results=False)

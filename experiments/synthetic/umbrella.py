@@ -91,14 +91,17 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,max_depth=3):
         soft_tree_erm = SoftDecisionTree(tree_args_erm)
         soft_tree_irm = SoftDecisionTree(tree_args_irm)
         print(f"ERM Training {trial+1}")
-        for epoch in range(1,51):
-            soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=fix_leaves)
+        for epoch in range(1,101):
+            #soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree,fix_leaves=fix_leaves)
+            pass
             
         print(f"IRM Training {trial+1}")
         for epoch in range(1,101):
-            soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,fix_leaves=fix_leaves,grad_clip_val=50.)
+            soft_tree_irm.train_new(train_data_erm,train_data_irm,epoch,best_l1_tree,penalty_anneal_iters=2,mask_lr=50)
+            #soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=2,
+                                    #l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight)
         
+        soft_tree_irm.mask.best_sample_() #important to get most likely mask before test
         erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
         irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
 
@@ -225,19 +228,18 @@ def learnable_params(num_epochs=100,even_leaf_dist=True,tree_args=tree_args,trai
     if even_leaf_dist:
         tree_args.set_even_leaf_dist_()
 
-    phi_vals = [torch.sigmoid(soft_tree.phi.weight)]
+    phi_vals = [torch.sigmoid(soft_tree.mask.weight)]
     node_weight_vals = [[fc.weight for fc in soft_tree.module_list]]
     node_bias_vals = [[fc.bias for fc in soft_tree.module_list]]
     leaf_dist_vals = [[param for param in soft_tree.leaf_params]]
 
     for epoch in range(1,num_epochs+1):
         if train_type=='irm':
-            soft_tree.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=0.,
-                                        l1_weight_tree=0.,penalty_weight=best_penalty_weight)
+            soft_tree.train_new(train_data_erm,train_data_irm,epoch,best_l1_tree,penalty_anneal_iters=10,mask_lr=0.1)
         elif train_type=='erm':
             soft_tree.train_erm(train_data_erm,epoch)
 
-        phi_vals.append(torch.sigmoid(soft_tree.phi.weight))
+        phi_vals.append(torch.sigmoid(soft_tree.mask.weight))
         node_weight_vals.append([fc.weight for fc in soft_tree.module_list])
         node_bias_vals.append([fc.bias for fc in soft_tree.module_list])
         leaf_dist_vals.append([param for param in soft_tree.leaf_params])
@@ -344,7 +346,7 @@ def experiment_4(phi_weights:list):
     #plt.show()
 
 #RUN EXPERIMENTS HERE
-experiment_1(10,fix_leaves=False,save_results=True)
+experiment_1(1,fix_leaves=False,save_results=True)
 #fixed_leaves_exp(1)
 #experiment_3(10)
 """experiment_4(phi_weights=[torch.tensor([0.,0.,0.]),torch.tensor([0.,0.,1.]),
@@ -353,7 +355,7 @@ experiment_1(10,fix_leaves=False,save_results=True)
                           torch.tensor([1.,1.,0.]),torch.tensor([1.,1.,1.])])"""
 
 #PLOT GRAPHS HERE
-params = learnable_params(num_epochs=100,save_=True,open_=True)
+"""params = learnable_params(num_epochs=100,save_=True,open_=True)
 x_1 = []
 x_2 = []
 x_3 = []
@@ -364,7 +366,7 @@ for phi in params['phi']:
 
 plt.scatter(x_1,x_2,linestyle='dotted')
 plt.scatter([1.],[1.])
-plt.show()
+plt.show()"""
 
 """file_path = os.path.join(curr_dir,'results/umbrella-experiment-1.pickle')
 with open(file_path,"rb") as file:

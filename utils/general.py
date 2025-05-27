@@ -1,11 +1,15 @@
 from utils.featuriser import FeatureMask
 from sklearn.tree import DecisionTreeClassifier
 import torch
+import numpy as np
 import math
+from torch import nn
 
 class SoftTreeArgs():
     def __init__(self,input_dim,output_dim,
-                 batch_size=16,device='mps',lmbda=0.1,max_depth=3,lr=0.001,momentum=0.1,log_interval=1,phi=None,tree_weights=None,beta=None,leaf_dist=None,dtype=torch.float16):
+                 batch_size=16,device='mps',lmbda=0.1,max_depth=3,lr=0.001,momentum=0.1,log_interval=1,
+                 init_values=None,beta=None,leaf_dist=None,dtype=torch.float16,
+                 node_func=None):
         self.input_dim = input_dim
         self.output_dim = output_dim
         self.batch_size = batch_size
@@ -15,14 +19,11 @@ class SoftTreeArgs():
         self.lr = lr
         self.momentum = momentum
         self.log_interval = log_interval
-        self.tree_weights = tree_weights
+        self.init_values = init_values
         self.beta = beta
         self.leaf_dist = leaf_dist
         self.dtype=dtype
-        if phi == None:
-            self.phi = FeatureMask(input_dim)
-        else:
-            self.phi = phi
+        self.node_func= node_func
 
     def set_even_leaf_dist_(self,eps=0.0000001):
         try:
@@ -136,7 +137,7 @@ def decision_tree_penalty(soft_tree, X, y, depth_discount_factor=1):
 
     return torch.mean(torch.stack(discount)*l2_dist)
 
-def new_tree_penalty(soft_tree,X,y):
+def new_tree_penalty(soft_tree,X,y,aug_multiplier=0):
     """this computes an optimal hard decision tree given data and target and then computes
     the soft_tree loss (over X) wrt target values computed from the hard tree. Note that phi
     is applied to the data X in train_irm before it is passed to this function."""
@@ -147,15 +148,26 @@ def new_tree_penalty(soft_tree,X,y):
         y  = y.detach().cpu().numpy()
     
     tree_classifier.fit(X,y)
+    #generate additional data points?
+    max_features = np.max(X,axis=0)
+    min_features = np.min(X,axis=0)
+    X_aug = (max_features-min_features)*np.random.rand(aug_multiplier*X.shape[0],X.shape[1]) + min_features
+    X = np.concatenate([X,X_aug],axis=0)
+
     y_pred = tree_classifier.predict_proba(X)
-    X = torch.tensor(X).to(soft_tree.args.device)
-    y = torch.tensor(y_pred,dtype=torch.float32).to(soft_tree.args.device)
-    batch_size = y.shape[0]
-    soft_tree.define_extras(batch_size)
     try:
-        loss,output,C = soft_tree.cal_loss(X,y,include_featuriser=False) #false because phi has already been applied to X
+        assert(soft_tree.args.output_dim == tree_classifier.tree_.n_classes)
     except:
-        import pdb; pdb.set_trace()
+        missing_classes = set([i for i in range(soft_tree.args.output_dim)])-set(tree_classifier.classes_)
+        y_pred = np.insert(y_pred,list(missing_classes),0,axis=1)
+    
+    X = torch.tensor(X,dtype=torch.float32).to(soft_tree.args.device)
+    y_ = torch.tensor(y_pred,dtype=torch.float32).to(soft_tree.args.device)
+    batch_size = y_.shape[0]
+    soft_tree.define_extras(batch_size)
+    
+    try: loss,output,C = soft_tree.cal_loss(X,y_,include_featuriser=False) #false because phi has already been applied to X
+    except: import pdb;pdb.set_trace()
     #TQ = torch.bmm(y.clone().view(batch_size, 1, soft_tree.args.output_dim).to(output.dtype), torch.log(output).clone().view(batch_size, soft_tree.args.output_dim, 1)).view(-1,1)
     #max_nll_loss = torch.mean(-1.*TQ)
     return loss
