@@ -12,7 +12,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score
 import pickle
 from generate_data import generate_and_save,func_sigmoid
-from utils.general import FeatureMask
+from utils.general import invariant_feature_selection,decision_tree_penalty
 
 #LOADING DATA
 LOAD_NEW_DATA = False
@@ -61,6 +61,7 @@ def experiment(num_trials):
     print("Running Experiment..")
     irm_acc = []
     erm_acc = []
+    inv_tree_acc = []
     hard_tree_acc = []
     random_forest_acc = []
 
@@ -85,59 +86,51 @@ def experiment(num_trials):
             best_penalty_weight = best_params['penalty_weight'] #1
             best_penalty_anneal = best_params['penalty_anneal_iters'] #95
 
-        tree_args = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
+        tree_args = SoftTreeArgs(in_features=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
 
-            
-        hard_tree,random_forest = DecisionTreeClassifier(max_depth=tree_args.max_depth,random_state=0), RandomForestClassifier(n_estimators=10,random_state=0)
-        hard_tree.fit(X_train_raw,y_train_raw)
-        random_forest.fit(X_train_raw,y_train_raw)
-
-        tree_preds,forest_preds = hard_tree.predict(X_test_raw),random_forest.predict(X_test_raw)
-        tree_acc, forest_acc = accuracy_score(y_test_raw,tree_preds),accuracy_score(y_test_raw,forest_preds)
-        hard_tree_acc.append(100*tree_acc)
-        random_forest_acc.append(100*forest_acc)
-
-        erm_test_accuracy = []
-        irm_test_accuracy = []
+        inv_tree_test_acc = []
+        hard_tree_test_acc = []
+        forest_test_acc = []
 
         for trial in range(num_trials):
-            soft_tree_erm = SoftDecisionTree(tree_args)
-            soft_tree_irm = SoftDecisionTree(tree_args)
-            print(f"ERM Training {trial+1}")
-            for epoch in range(1,51):
-                soft_tree_erm.train_erm(train_data_erm,epoch,l1_weight_tree=best_l1_tree)
-            print(f"IRM Training {trial+1}")
-            for epoch in range(1,501):
-                soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                        l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.0)
-            
-            erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
-            irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+            inv_features = invariant_feature_selection(train_data_irm,max_depth=3,output_dim=2,forward=False)    
+            inv_tree,hard_tree,random_forest = DecisionTreeClassifier(max_depth=3), DecisionTreeClassifier(max_depth=3), RandomForestClassifier(n_estimators=10)
+            inv_tree.fit(inv_features*X_train_raw,y_train_raw)
+            hard_tree.fit(X_train_raw,y_train_raw)
+            random_forest.fit(X_train_raw,y_train_raw)
+
+            inv_tree_preds,tree_preds,forest_preds = inv_tree.predict(X_test_raw),hard_tree.predict(X_test_raw),random_forest.predict(X_test_raw)
+            inv_acc, tree_acc, forest_acc = accuracy_score(y_test_raw,inv_tree_preds), accuracy_score(y_test_raw,tree_preds),accuracy_score(y_test_raw,forest_preds)
+            inv_tree_test_acc.append(100*inv_acc)
+            hard_tree_test_acc.append(100*tree_acc)
+            forest_test_acc.append(100*forest_acc)
         
-        irm_acc.append(np.mean(irm_test_accuracy))
-        erm_acc.append(np.mean(erm_test_accuracy))
+        inv_tree_acc.append(np.mean(inv_tree_test_acc))
+        hard_tree_acc.append(np.mean(hard_tree_test_acc))
+        random_forest_acc.append(np.mean(forest_test_acc))
 
     #saving results   
     file_path = os.path.join(curr_dir,'results/sigmoid-experiment.pickle')
     #with open(file_path,"wb") as file:
         #pickle.dump((x_axis,irm_acc,erm_acc,hard_tree_acc,random_forest_acc),file)
 
-    plt.plot(x_axis,irm_acc,label="soft tree (irm)")
-    plt.plot(x_axis,erm_acc,label="soft tree (erm)")
+    #plt.plot(x_axis,irm_acc,label="soft tree (irm)")
+    plt.plot(x_axis,inv_tree_acc,label="invariant tree")
     plt.plot(x_axis,hard_tree_acc,label="hard tree")
     plt.plot(x_axis,random_forest_acc,label="random forest")
-    plt.xlabel("k")
+    plt.plot(x_axis,[50.0 for _ in x_axis],linestyle=':',label="random")
+    plt.xlabel("relative strength of spurious signal (k)")
     plt.ylabel("test accuracy (%)")
     plt.legend()
     
     plot_file_path = os.path.join(curr_dir,'plots/sigmoid-experiment')
-    #plt.savefig(plot_file_path)
+    plt.savefig(plot_file_path)
     plt.show()
 
 #RUN EXPERIMENT HERE
-#experiment(1)
+experiment(10)
 #try irm training for 500 epochs!
-file_path = os.path.join(curr_dir,'results/sigmoid-experiment.pickle')
+"""file_path = os.path.join(curr_dir,'results/sigmoid-experiment.pickle')
 with open(file_path,"rb") as file:
         x_axis,irm_acc,erm_acc,hard_tree_acc,random_forest_acc=pickle.load(file)
 
@@ -153,29 +146,4 @@ plt.legend()
 
 plot_file_path = os.path.join(curr_dir,'plots/sigmoid-experiment')
 plt.savefig(plot_file_path)
-plt.show()
-
-"""def find_best_epoch(min_num=100,max_num=200):
-    tree_args = SoftTreeArgs(input_dim=3,output_dim=2,batch_size=1000,lr=best_lr,max_depth=3,log_interval=1)
-    soft_tree_irm = SoftDecisionTree(tree_args)
-    epoch = 0
-    train_loss = []
-    val_loss = []
-    while epoch < max_num:
-            epoch += 1
-            train_loss.append(soft_tree_irm.train_irm(train_data_irm,epoch,penalty_anneal_iters=best_penalty_anneal,l1_weight_feat=best_l1_feat,
-                                    l1_weight_tree=best_l1_tree,penalty_weight=best_penalty_weight,phi_clip_val=1.,return_stats=True)['loss'].cpu().item())
-            
-            val_loss.append(soft_tree_irm.test_(val_loader,print_result=False,return_stats=True)['loss'].cpu().item())
-    
-    plt.plot([i+1 for i in range(epoch)],train_loss,label='train_loss')
-    plt.plot([i+1 for i in range(epoch)],val_loss,label='val_loss')
-    plt.xlabel('epoch')
-    plt.ylabel('loss')
-    plt.legend()
-    
-    plot_file_path = os.path.join(curr_dir,'plots/training-curve')
-    plt.savefig(plot_file_path)
-    plt.show()
-
-find_best_epoch()"""
+plt.show()"""

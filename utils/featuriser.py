@@ -54,7 +54,7 @@ class FeatureMask(nn.Module):
         self.input_dim = input_dim
         if init_weight==None:
             #self.weight = nn.Parameter(2*torch.rand(input_dim)-1.).to(device) #U[-1,1]
-            self.weight = torch.full((input_dim,),0.).to(device)
+            self.weight = torch.full((input_dim,),0.01).to(device)
         else:
             try:
                 assert init_weight.shape[0]==input_dim
@@ -63,18 +63,26 @@ class FeatureMask(nn.Module):
                 raise Exception(f"Expected init_weight to be None or else a 1D tensor of size ({input_dim,}) since input_dim={input_dim}")
         self.layers = [self]
         self.temp = temp
-        self.sample_()
+        self.best_sample_()
 
     def forward(self,x):        
         return self.z*x #previously nn.ReLU()(self.weight*x). Do we now need ReLU? It's effect is to discount out of distribution samples i.e. features with  negative values
 
-    def sample_(self):
+    def sample_(self,fix_at_one=None,fix_at_zero=None):
         self.phi = torch.sigmoid(self.temp*self.weight)
         self.z = BernoulliSampleStraightThrough.apply(self.phi).to(self.device)
+        if fix_at_zero != None:
+            self.z[fix_at_zero] = 0.
+        if fix_at_one != None:
+            self.z[fix_at_one] = 1.
         
     
-    def best_sample_(self):
-        self.z = (self.weight>0.).float().to(self.device)
+    def best_sample_(self,fix_at_zero=None,fix_at_one=None):
+        self.z = (self.weight>=0.).float().to(self.device)
+        if fix_at_zero != None:
+            self.z[fix_at_zero] = 0.
+        if fix_at_one != None:
+            self.z[fix_at_one] = 1.
     
 class MLPFeaturiser(nn.Module):
     def __init__(self,input_dim,output_dim,hidden_dims,init_layers=None):

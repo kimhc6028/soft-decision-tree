@@ -3,7 +3,7 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import matplotlib.pyplot as plt
 from src.model import SoftDecisionTree
-from utils import SoftTreeArgs,MLPFeaturiser
+from utils.general import SoftTreeArgs
 import numpy as np
 import utils.tuning as tuning
 import torch
@@ -18,29 +18,28 @@ from torch import nn, optim, autograd
 
 #MODEL CLASSES
 
-class MLP(nn.Module):
-    def __init__(self,hidden_dim=390,grey_scale=False):
-        super(MLP,self).__init__()
+class ConvNet(nn.Module):
+    def __init__(self,input_shape=(14,14),output_dim=1,grey_scale=False):
+        super(ConvNet,self).__init__()
         self.grey_scale = grey_scale
+        h,w = input_shape
         if grey_scale:
-            self.lin1 = nn.Linear(14*14,hidden_dim)
+            self.conv1 = nn.Conv2d(in_channels=1,out_channels=1,kernel_size=3,padding=1)
+            self.pool = nn.MaxPool2d(2,2)
+            self.lin1 = nn.Linear((h//2)*(w//2),output_dim)
         else:
-            self.lin1 = nn.Linear(2*14*14,hidden_dim)
-        self.lin2 = nn.Linear(hidden_dim,hidden_dim)
-        self.lin3 = nn.Linear(hidden_dim,1)
+            self.conv1 = nn.Conv2d(in_channels=2,out_channels=1,kernel_size=3,padding=1)
+            self.pool = nn.MaxPool2d(2,2)
+            self.lin1 = nn.Linear((h//2)*(w//2),output_dim)
 
-        for lin in [self.lin1,self.lin2,self.lin3]:
-            nn.init.xavier_uniform_(lin.weight)
-            nn.init.zeros_(lin.bias)
-    
+        self.weight = [self.conv1.weight]+[self.lin1.weight]
+        self.bias = [self.conv1.bias]+[self.lin1.bias]
     def forward(self,x):
-        if self.grey_scale:
-            x = x.view(-1,14*14)
-        else:
-            x = x.view(-1,2*14*14)
-        x = nn.ReLU()(self.lin1(x))
-        x = nn.ReLU()(self.lin2(x))
-        x  = self.lin3(x)
+        x = self.conv1(x)
+        x = F.relu(x)
+        x = self.pool(x)
+        x = torch.flatten(x,1)
+        x  = self.lin1(x)
         return x
 
 #Data processing
@@ -105,38 +104,21 @@ def make_envs(img_list:list,label_list:list,e_list:list,batch_size=None,random_s
         envs.append(DataLoader(TensorDataset(coloured_imgs,labels),batch_size=batch_size))
     
     X,y = torch.cat(X),torch.cat(y).long()
-    erm_loader = DataLoader(TensorDataset(X,y))
+    erm_loader = DataLoader(TensorDataset(X,y),batch_size=batch_size)
     return {'irm_envs':envs, 'erm_loader':erm_loader, 'raw_data':(X,y)}
 
-img_list = [train_imgs[::2],train_imgs[1::2]]
-label_list = [train_labels[::2],train_labels[1::2]]
-train_envs = [0.2,0.1]
-val_envs = [0.9]
+img_list = [train_imgs[::10],train_imgs[1::10]]
+label_list = [train_labels[::10],train_labels[1::10]]
+envs_train = [0.2,0.1]
+envs_val = [0.9]
 
-train_data = make_envs(img_list,label_list,train_envs,random_seed=0,batch_size=1000)
-val_loader = make_envs([val_imgs],[val_labels],val_envs)['erm_loader']
+train_data = make_envs(img_list,label_list,envs_train,random_seed=0,batch_size=1000)
+val_loader = make_envs([val_imgs],[val_labels],envs_val)['erm_loader']
 
 
-irm_envs = train_data['irm_envs']
-erm_loader = train_data['erm_loader']
+train_envs = train_data['irm_envs']
+train_loader = train_data['erm_loader']
 X_raw,y_raw = train_data['raw_data']
-
-#tuning
-data_object = tuning.DataObject(irm_envs)
-param_grid = {
-    'penalty_anneal_iters': [50,95],
-    'penalty_weight': [0.1,1,10],
-    'l1_weight_feat': [0.001,0.01,0.1],
-    'l1_weight_tree': [0.01,0.1,1],
-    'lr':[0.05,0.1],
-    'num_epochs':[100],
-    'lmbda': [0.1],
-    'depth_discount_factor': [1]
-
-}
-featuriser = MLPFeaturiser(input_dim=2*14*14,output_dim=10,hidden_dims=[390])
-best_params = tuning.tune(10,2,data_object,param_grid,k=2,scaler=None,phi=featuriser)
-import pdb; pdb.set_trace()
 
 best_lr = 0.05 #0.1
 best_l1_feat = 0.001 #100
@@ -144,15 +126,14 @@ best_l1_tree = 1 #10
 best_penalty_weight = 0.1 #1
 best_penalty_anneal = 95 #95
 
-tree_args = SoftTreeArgs(input_dim=10,output_dim=2,phi=featuriser,lr=best_lr)
+init_values = {}
+#pre-train a ConvNet and then use this as the initial value for the node functions
+tree_args = SoftTreeArgs(in_features=(14,14),output_dim=2,max_depth=3,lr=best_lr,node_func=ConvNet,init_values=init_values)
 soft_tree = SoftDecisionTree(tree_args)
-
-#X_raw = X_raw.to(tree_args.device)
-#y_raw = y_raw.to(tree_args.device)
-
 for epoch in range(1,101):
-    soft_tree.train_irm(irm_envs,epoch,penalty_anneal_iters=best_penalty_anneal,penalty_weight=best_penalty_weight,
-                        l1_weight_feat=best_l1_feat,l1_weight_tree=best_l1_tree)
+    soft_tree.train_erm(train_loader,epoch,l1_weight_tree=best_l1_tree,fix_leaves=True)
+    #soft_tree.train_irm(train_envs,epoch,penalty_anneal_iters=best_penalty_anneal,penalty_weight=best_penalty_weight,
+                        #l1_weight_feat=best_l1_feat,l1_weight_tree=best_l1_tree)
     #import pdb; pdb.set_trace()
 
 
