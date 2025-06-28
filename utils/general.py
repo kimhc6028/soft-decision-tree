@@ -1,5 +1,10 @@
 from utils.featuriser import FeatureMask
 from sklearn.tree import DecisionTreeClassifier
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import cross_val_score,StratifiedKFold
+from mlxtend.feature_selection import SequentialFeatureSelector as SFS
+import itertools
+import copy
 import torch
 import numpy as np
 import math
@@ -40,9 +45,11 @@ class SoftTreeArgs():
 
         self.leaf_dist = leaf_dist
     
-    def set_alternating_leaf_dist_(self):
-        leaf_dist = {}
-        pass
+    def set_alternating_leaf_dist_(self,eps=1e-10):
+        leaf_dist = {pos+2**self.max_depth-1:torch.tensor([0,torch.log(torch.tensor((1.-(pos%2)+eps)/((pos%2)+eps)))]) 
+                     for pos in range(2**self.max_depth)}
+        self.leaf_dist = leaf_dist
+        
 
 
 class PaddedTree():
@@ -144,6 +151,31 @@ def init_hard_tree(in_features,max_depth,X_train_raw,y_train_raw,random_state=No
 
     return init_values,leaf_dist
 
+def cross_entropy_penalty(model,X,y,output_dim,clip_eps=1e-10):
+    if type(X) == torch.Tensor:
+        X = X.detach().cpu().numpy()
+    if type(y) == torch.Tensor:
+        y  = y.detach().cpu().numpy()
+
+    new_model = copy.deepcopy(model)
+    new_model.fit(X,y)
+    y_1 = model.predict_proba(X)
+    y_2 = new_model.predict_proba(X)
+    N = y_1.shape[0]
+    try:
+        assert(output_dim==len(model.classes_))
+        assert(output_dim==len(new_model.classes_))
+    except:
+        missing_classes_1 = set([i for i in range(output_dim)])-set(model.classes_)
+        missing_classes_2 = set([i for i in range(output_dim)])-set(new_model.classes_)
+        y_1 = np.insert(y_1,list(missing_classes_1),0,axis=1)
+        y_2 = np.insert(y_2,list(missing_classes_2),0,axis=1)
+
+    y_1 = np.clip(y_1,clip_eps,1 - clip_eps)
+    cross_entropy = -1*np.mean(np.matmul(y_2.reshape((N,1,output_dim)),np.log(y_1).reshape((N,output_dim,1))))
+
+    return cross_entropy
+
 def decision_tree_penalty(tree,X,y,output_dim,clip_eps=1e-10):
     """
      tree: a fitted DecisionTreeClassifier object
@@ -199,7 +231,7 @@ def new_tree_penalty(soft_tree,X,y,aug_multiplier=0):
     batch_size = y_.shape[0]
     soft_tree.define_extras(batch_size)
     
-    try: loss,output,C = soft_tree.cal_loss(X,y_,mask_input=False) #false because phi has already been applied to X
+    try: loss,output,C = soft_tree.cal_loss(X,y_,apply_phi=False) #false because phi has already been applied to X
     except: import pdb;pdb.set_trace()
     #TQ = torch.bmm(y.clone().view(batch_size, 1, soft_tree.args.output_dim).to(output.dtype), torch.log(output).clone().view(batch_size, soft_tree.args.output_dim, 1)).view(-1,1)
     #max_nll_loss = torch.mean(-1.*TQ)
@@ -229,7 +261,7 @@ def invariant_feature_selection(envs,max_depth,output_dim,t_stop=None,forward=Tr
         for i in range(m):
             phi[i] = 1-s
             pen = 0
-            for e in range(E):
+            for e in range(E-1):
                 tree = DecisionTreeClassifier(max_depth=max_depth,random_state=random_state)
                 data = envs[e]
                 try:
@@ -242,8 +274,8 @@ def invariant_feature_selection(envs,max_depth,output_dim,t_stop=None,forward=Tr
                     y  = y.detach().cpu().numpy()
 
                 tree.fit(phi*X,y)
-                pen += max([decision_tree_penalty(tree,phi*X.detach().cpu().numpy(),y.detach().cpu().numpy(),output_dim) 
-                            for loader in envs for X,y in [next(iter(loader))]])
+                pen += max([cross_entropy_penalty(tree,phi*X,y,output_dim) 
+                            for loader in envs[e+1:] for X,y in [next(iter(loader))]])
             if pen<pen_min:
                 pen_min = pen
                 phi_best = phi.copy()
@@ -251,3 +283,122 @@ def invariant_feature_selection(envs,max_depth,output_dim,t_stop=None,forward=Tr
         phi = phi_best.copy()
     
     return phi_best
+
+def scale_fit(X_train,y_train,model,scaler=StandardScaler()):
+    X_train_scaled = scaler.fit_transform(X_train)
+    model.fit(X_train_scaled,y_train)
+    
+    return model,scaler
+
+def forward_stepwise(X_train,y_train,model,n_splits=2,random_state=None):
+    sfs = SFS(
+    model,
+    k_features='best',
+    forward=True,
+    floating=False,
+    scoring='roc_auc', 
+    cv=StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state),
+    n_jobs=-1          
+    )
+    sfs.fit(X_train,y_train)
+    features = list(sfs.k_feature_idx_)
+
+    return features
+
+def best_subset_selection(X_train,y_train,model,max_features=None,n_splits=2,random_state=None):
+    all_features = [i for i in range(X_train.shape[1])]
+    num_feats = len(all_features)
+    if max_features == None or max_features > num_feats:
+        max_features = num_feats
+    best_score = -np.inf
+    best_subset = []
+    for k in range(1,max_features+1):
+        for subset in itertools.combinations(all_features,k):
+            subset = list(subset)
+            try:
+                cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_state)
+                score = np.mean(cross_val_score(model,X_train[:,subset],y_train,cv=cv,scoring='roc_auc'))
+
+                if score > best_score:
+                    best_score = score
+                    best_subset = subset[:]
+            except Exception as e:
+                print(f"Could not fit a model for subset {subset} : {e}")
+    
+    return best_subset,best_score
+
+def best_invariant_subset(envs,model,max_features=None,output_dim=2):
+    all_features = [i for i in range(next(iter(envs[0]))[0].shape[1])]
+    num_feats = len(all_features)
+    num_envs = len(envs)
+    if max_features == None or max_features > num_feats:
+        max_features = num_feats
+    pen_min = np.inf
+    best_subset = []
+    for k in range(1,max_features+1):
+        for subset in itertools.combinations(all_features,k):
+            subset = list(subset)
+            pen = []
+            for e in range(num_envs-1):
+                scaler = StandardScaler()
+                data = envs[e]
+                X_train,y_train = next(iter(data))
+                X_train,y_train = X_train.detach().cpu().numpy(),y_train.detach().cpu().numpy()
+                X_train_scaled = scaler.fit_transform(X_train)
+                if len(np.unique(y_train)) < 2:
+                    continue
+                model.fit(X_train_scaled[:,subset],y_train)
+                pen += [cross_entropy_penalty(model,scaler.transform(X)[:,subset],y,output_dim) for loader in envs[e+1:] 
+                        for X,y in [next(iter(loader))] if len(np.unique(y)) >= 2]
+            
+            pen_max = max(pen)
+            if pen_max<pen_min:
+                best_subset = subset[:]
+                pen_min = pen_max
+    
+    return best_subset,pen_min
+
+def invariant_stepwise_selection(envs,model,max_features=None,output_dim=2,forward=True):
+    """
+    envs: a list of tuples (X,y) where X and y are numpy arrays.
+    returns: a mask phi that selects a subset of features in X
+    """
+    num_envs = len(envs)
+    num_feats = next(iter(envs[0]))[0].shape[1]
+    t = 0
+    if max_features==None or max_features<num_feats:
+        t_stop = num_feats
+    s = 1-forward
+    phi = np.array([s for _ in range(num_feats)])
+    phi_best = np.array([s for _ in range(num_feats)])
+    phi_prev = np.array([-1 for _ in range(num_feats) ])
+    while t < t_stop and np.any(phi_prev!=phi_best):
+        t+=1
+        phi_prev = phi_best.copy()
+        pen_min = np.inf
+        for i in range(num_feats):
+            phi[i] = 1-s
+            subset = np.where(phi==1)[0].tolist()
+            if not subset:
+                continue
+            pen = []
+            for e in range(num_envs-1):
+               scaler = StandardScaler()
+               data = envs[e]
+               X_train,y_train = next(iter(data))
+               X_train,y_train = X_train.detach().cpu().numpy(),y_train.detach().cpu().numpy()
+               X_train_scaled = scaler.fit_transform(X_train)
+               if len(np.unique(y_train)) < 2:
+                    continue
+               model.fit(X_train_scaled[:,subset],y_train)
+               pen += [cross_entropy_penalty(model,scaler.transform(X)[:,subset],y,output_dim) for loader in envs[e+1:] 
+                       for X,y in [next(iter(loader))] if len(np.unique(y)) >= 2]
+            
+            pen_max = max(pen)
+            if pen_max<pen_min:
+                pen_min = pen_max
+                phi_best = phi.copy()
+            phi[i] = phi_prev[i]
+        phi = phi_best.copy()
+    
+    return np.where(phi==1)[0].tolist()

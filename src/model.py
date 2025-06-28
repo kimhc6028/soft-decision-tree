@@ -115,17 +115,16 @@ class LeafNode():
 
 class SoftDecisionTree(nn.Module):
 
-    def __init__(self, args, mask=None):
+    def __init__(self, args, phi=None):
         super(SoftDecisionTree, self).__init__()
         self.args = args
         self.root = InnerNode(1, self.args,0)
-        self.mask = mask        
+        self.phi = phi        
         self.collect_parameters() ##collect parameters and modules under root node
-        #self.optimizer = optim.SGD(self.parameters(), lr=self.args.lr, momentum=self.args.momentum)
-        self.optimiser = optim.SGD(self.param_list, lr=self.args.lr, momentum=self.args.momentum)
+        self.optimiser = optim.Adam(self.parameters(),lr=self.args.lr) #optim.SGD(self.parameters(), lr=self.args.lr, momentum=self.args.momentum)
         self.optimiser_nodes = optim.SGD(self.node_params, lr=self.args.lr, momentum=self.args.momentum)
         self.optimiser_leaves = optim.SGD(self.leaf_params, lr=self.args.lr, momentum=self.args.momentum)
-        self.optimiser_mask = optim.SGD([self.mask.weight], lr=self.args.lr, momentum=self.args.momentum)
+        self.optimiser_phi = optim.SGD(self.phi_params, lr=self.args.lr, momentum=self.args.momentum)
         self.define_extras(self.args.batch_size)
 
     def define_extras(self, batch_size):
@@ -142,10 +141,10 @@ class SoftDecisionTree(nn.Module):
             path_prob *= prob
         return node()
     '''    
-    def cal_loss(self, x, y,mask_input=True):
+    def cal_loss(self, x, y,apply_phi=True):
         batch_size = y.size()[0]
-        if mask_input: 
-            x = self.mask(self.mask(x)) #mask twice so that gradient is 2z = 0 @z=0
+        if apply_phi: 
+            x = self.phi(x)
         
         leaf_accumulator = self.root.cal_prob(x, self.path_prob_init)
         loss = 0.
@@ -171,36 +170,29 @@ class SoftDecisionTree(nn.Module):
     def collect_parameters(self):
         nodes = [self.root]
         self.module_list = nn.ModuleList()
-        self.param_list = nn.ParameterList()
         self.leaf_params = nn.ParameterList()
         self.phi_params = nn.ParameterList()
         self.node_params = nn.ParameterList()
-        if self.mask != None:
-            #self.phi_params.extend([module.weight for module in self.mask.layers])
-            #self.param_list.extend([module.weight for module in self.mask.layers])
-            pass
+        if self.phi != None:
+            self.phi_params.extend(self.phi.weight)
+            self.phi_params.extend(self.phi.bias)
         while nodes:
             node = nodes.pop(0)
             if node.leaf:
                 param = node.param
                 self.leaf_params.append(param)
-                self.param_list.append(param)
             else:
                 fc = node.fc
                 beta = node.beta
                 nodes.append(node.left) #change to append node.left first and then node.right after 
                 nodes.append(node.right)
                 #self.param_list.append(beta)
-                self.param_list.append(fc.weight)
-                self.param_list.append(fc.bias)
                 self.node_params.append(fc.weight)
                 self.node_params.append(fc.bias)
                 self.module_list.append(fc)
 
-        self.param_list.extend(self.leaf_params)
 
-
-    def train_erm(self, train_loader, epoch, print_progress=True,return_stats=False,l1_weight_tree=0,fix_leaves=False,mask_input=False):
+    def train_erm(self, train_loader, epoch, print_progress=True,return_stats=False,l1_weight_tree=0,fix_leaves=False,apply_phi=False):
         self.train()
         self.define_extras(self.args.batch_size)
         num_data_points_processed = 0
@@ -214,11 +206,9 @@ class SoftDecisionTree(nn.Module):
             target_ = target.view(-1,1)
             batch_size = target_.size()[0]
             #data = data.view(batch_size,-1)
-            if mask_input:
-                self.mask.weight.data = self.mask.weight.data.detach()
-                self.mask.sample_()
-                z_samples.append(self.mask.z.clone())
-                data = self.mask(data)
+            if apply_phi:
+                self.phi.weight.data = self.phi.weight.data.detach()
+                data = self.phi(data)
 
             ##convert int target to one-hot vector
             data = Variable(data)
@@ -229,7 +219,7 @@ class SoftDecisionTree(nn.Module):
             
             
             #computing loss
-            loss, output,C = self.cal_loss(data, self.target_onehot,mask_input=False)
+            loss, output,C = self.cal_loss(data, self.target_onehot,apply_phi=True)
             loss = loss+C
             l1_loss = torch.tensor(0.).to(self.args.device)
             for fc in self.module_list:
@@ -284,10 +274,8 @@ class SoftDecisionTree(nn.Module):
         start_time = time.time()
 
         batch_loss = []
-        Z = []
+        
         for batch_idx in range(1,NUM_BATCHES+1):
-            self.mask.sample_()
-            #Z.append(self.mask.z) 
             batch_data = []
             batch_target = []
             penalty = torch.tensor(0.).to(self.args.device)
@@ -303,8 +291,7 @@ class SoftDecisionTree(nn.Module):
                     target_onehot = Variable(target_onehot).to(self.args.device)
                     target_onehot.data.zero_()
                     target_onehot.scatter_(1,target_,1.)
-                    data = self.mask(self.mask(data))
-                    penalty += new_tree_penalty(self,data,target)
+                    penalty += new_tree_penalty(self,self.phi(data),target)
                     
 
             data = torch.cat(batch_data).to(self.args.device)
@@ -312,21 +299,22 @@ class SoftDecisionTree(nn.Module):
             target = Variable(target)
             target_ = target.view(-1,1)
             batch_size = target_.size()[0]
+            data = Variable(self.phi(data))
             data = data.view(batch_size,-1)
-            data = Variable(data)
+            
             if not batch_size == self.args.batch_size:
                 self.define_extras(batch_size)
             self.target_onehot.data.zero_()            
             self.target_onehot.scatter_(1, target_, 1.)
 
-            train_loss,output,C = self.cal_loss(data,self.target_onehot)
+            train_loss,output,C = self.cal_loss(data,self.target_onehot,apply_phi=False)
             avg_penalty = penalty_weight*penalty/(num_envs)
             batch_loss.append(train_loss+avg_penalty)
 
             train_loss+= C            
             #featuriser regularisation
             l1_loss_feat = torch.tensor(0.).to(self.args.device)
-            for module in self.mask.layers:
+            for module in self.phi.layers:
                 try: 
                     module.weight
                 except: 
@@ -356,19 +344,15 @@ class SoftDecisionTree(nn.Module):
                     param.requires_grad = True
 
             #optimisation step
-            self.optimizer.zero_grad()
-            try:
-                loss.backward()
-            except:
-                import pdb;pdb.set_trace()
+            self.optimiser.zero_grad()
+            loss.backward()
+
             if grad_clip_val is not None:
-                nn.utils.clip_grad_norm_(self.param_list,grad_clip_val)
-            self.optimizer.step()
+                nn.utils.clip_grad_norm_(self.node_params,grad_clip_val)
+            self.optimiser.step()
             grad_norm = 0.
             with torch.no_grad():
-                grad_norm += nn.utils.clip_grad_norm_(self.param_list,float('inf'),norm_type=2)
-                if phi_clip_val!=None:
-                    self.mask.weight.data.clamp_(0,phi_clip_val)
+                grad_norm += nn.utils.clip_grad_norm_(self.node_params,float('inf'),norm_type=2)
 
             pred = output.data.max(1)[1].to(self.args.device) # get the index of the max log-probability
             correct = (pred==target.data.view(-1)).cpu().sum()
@@ -383,22 +367,6 @@ class SoftDecisionTree(nn.Module):
                     #formatted_accuracy = "%, ".join(list(map(lambda acc: f"{acc.item():.2f}",accuracy)))
                     print(f"""Train Epoch: {epoch} [{num_data_processed}/{total_data} ({100.*batch_idx/NUM_BATCHES:.0f}%)]\t Train Loss: {train_loss.data.item():.4f}, Avg Penalty: {avg_penalty.data.item():.4f}, L1 Feat Loss: {(l1_weight_feat*l1_loss_feat).data.item():.2f}, L1 Tree Loss: {(l1_weight_tree*l1_loss_tree).data.item():.2f}, Accuracy: {correct.sum().item()}/{batch_size} ({100.*correct.sum().item()/(batch_size):.2f})% Time Elapsed:{end_time-start_time:.2f}s, Grad Norm: {grad_norm:.2f}""")
                     start_time = time.time()
-        
-        #updating phi
-        """Z = torch.stack(Z)
-        batch_loss = torch.stack(batch_loss)
-        grad = []
-        for ft in range(num_feats):
-            one_indices = torch.where(Z[:,ft]==1)[0]
-            zero_indices = torch.where(Z[:,ft]==0)[0]
-            if one_indices.numel() and zero_indices.numel():
-                grad.append(torch.mean(batch_loss[one_indices])-torch.mean(batch_loss[zero_indices]))
-            else:
-                grad.append(torch.tensor(0.))
-        grad = torch.stack(grad)
-        import pdb;pdb.set_trace()
-        self.mask.phi.grad.data.clamp_(grad,grad)
-        self.phi_optimizer.step()"""
 
         if return_stats:
             return {'loss':np.mean(batch_loss), 'acc':accuracy}
@@ -544,7 +512,7 @@ class SoftDecisionTree(nn.Module):
                 self.mask.weight -= (mask_lr*grad)"""
     
 
-    def test_(self, test_loader,print_result=True,return_stats=False,mask_input=True):
+    def test_(self, test_loader,print_result=True,return_stats=False,apply_phi=True):
         self.eval()
         self.define_extras(self.args.batch_size)
         test_loss = 0.
@@ -554,6 +522,7 @@ class SoftDecisionTree(nn.Module):
             target = Variable(target)
             target_ = target.view(-1,1)
             batch_size = target_.size()[0]
+            data = Variable(self.phi(data))
             data = data.view(batch_size,-1)
             ##convert int target to one-hot vector
             data = Variable(data)
@@ -561,7 +530,7 @@ class SoftDecisionTree(nn.Module):
                 self.define_extras(batch_size)
             self.target_onehot.data.zero_()            
             self.target_onehot.scatter_(1, target_, 1.)
-            loss, output,C = self.cal_loss(data, self.target_onehot,mask_input)
+            loss, output,C = self.cal_loss(data, self.target_onehot,apply_phi=False)
             test_loss+= loss
             pred = output.data.max(1)[1] # get the index of the max log-probability
             correct += pred.eq(target.data.view(-1)).cpu().sum()

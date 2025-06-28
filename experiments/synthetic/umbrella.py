@@ -104,8 +104,8 @@ def experiment_1(num_trials,fix_leaves=False,save_results=False,max_depth=3):
             pass
         
         soft_tree_irm.mask.best_sample_() #important to get most likely mask before test
-        erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True,mask_input=False)['acc'])
-        irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True,mask_input=True)['acc'])
+        erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_stats=True)['acc'])
+        irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_stats=True)['acc'])
         print(f"Learned Features: {soft_tree_irm.mask.z}")
 
 
