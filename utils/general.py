@@ -176,6 +176,30 @@ def cross_entropy_penalty(model,X,y,output_dim,clip_eps=1e-10):
 
     return cross_entropy
 
+def linear_penalty(model,X,y,output_dim,penalty='l2'):
+    """
+    model: a fitted linear model (e.g.Logistic regression)
+    X,y: numpy arrays
+
+    returns: fits a new linear model on X,y and returns a distance penalty between coefficients of input model and new model.
+    """
+    new_model = copy.deepcopy(model)
+    new_model.fit(X,y)
+    coef_1 = model.coef_
+    coef_2 = new_model.coef_
+    if penalty == 'l1':
+        return np.sum(np.abs(coef_1 - coef_2))
+    elif penalty == 'l2':
+        return np.sqrt(np.sum((coef_1 - coef_2)**2))
+    elif penalty == 'cosine':
+        norm_1 = np.linalg.norm(coef_1)
+        norm_2 = np.linalg.norm(coef_2)
+        if norm_1 == 0 or norm_2 == 0:
+            return 0
+        return 1 - np.dot(coef_1,coef_2)/(norm_1*norm_2)
+    else:
+        raise ValueError(f"Unknown penalty type: {penalty}. Supported types are 'l1', 'l2', and 'cosine'.")
+
 def decision_tree_penalty(tree,X,y,output_dim,clip_eps=1e-10):
     """
      tree: a fitted DecisionTreeClassifier object

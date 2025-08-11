@@ -36,19 +36,30 @@ from plotnine import (
     facet_grid,
     labs,
     theme,
-    element_text, # Already imported
-    element_line,  # Added for grid lines
-    element_blank, # Added for blank elements
-    element_rect   # Added for rectangle elements (backgrounds)
+    element_text,
+    element_line,
+    element_blank,
+    element_rect
 )
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-curr_dir = os.path.dirname(os.path.abspath(__file__))
+def generate_core_graph(num_parents, num_children):
+    """
+    Adds a specified number of direct parents and children to a target node in the graph.
+    """
+    target_node = 0
+    G = nx.DiGraph()
+    G.add_node(target_node)
+    for i in range(1,num_parents+1):
+        G.add_node(i)
+        G.add_edge(i,target_node)
+    for i in range(num_parents+1,num_parents+num_children+1):
+        G.add_node(i)
+        G.add_edge(target_node,i)
+    return G
 
 def generate_random_graph(num_nodes,num_edges,p_cts,G=None):
     if G==None:
         G = nx.DiGraph()
-    for node in range(num_nodes):
+    for node in range(G.number_of_nodes(),num_nodes):
         G.add_node(node)
     
     while G.number_of_edges() < num_edges:
@@ -61,13 +72,11 @@ def generate_random_graph(num_nodes,num_edges,p_cts,G=None):
 
     for node in ordered_nodes:
         cts = torch.bernoulli(torch.tensor(p_cts))
-        if G.in_degree(node) == 0:
-            G.nodes[node]['cts_data'] = bool(cts)
-        elif G.out_degree(node) >= 1:
-            G.nodes[node]['cts_data'] = bool(cts)
+        G.nodes[node]['cts_data'] = bool(cts)
+        if G.out_degree(node) >= 1:
             possible_targets.append(node)
-        else:
-            G.nodes[node]['cts_data'] = bool(cts)
+
+            
 
     
     return G,possible_targets
@@ -79,16 +88,15 @@ def generate_data_from_graph(graph,target_node,num_samples,snr=4,env_heterogenei
     N = len(root_nodes)
 
     #sampling the values for the root nodes
-    mean = 2*np.random.rand(N)-1
-    cov = 2*np.random.rand(N,N)-1 #np.random.choice([-1,1],size=(N,N))
+    mean = np.zeros(N)
+    cov = np.eye(N) #np.random.choice([-1,1],size=(N,N))
     cov = np.dot(cov,cov.T) #ensuring non-negative determinant
     cov = (cov+cov.T)/2 #symmetric
     data = torch.tensor(np.random.multivariate_normal(mean,cov,size=num_samples)).float()
-    print(f"mean: {mean}; covariance: {cov}")
+    #print(f"mean: {mean}; covariance: {cov}")
 
     #computing the values of non-root nodes
     node_to_idx = {node:idx for idx,node in enumerate(root_nodes)} #keeps track of the corresponding column index in data for each node
-    ordered_nodes_ = ordered_nodes[:]
     while ordered_nodes:
         node = ordered_nodes.pop(0)
         if graph.in_degree(node) == 0: 
@@ -100,18 +108,19 @@ def generate_data_from_graph(graph,target_node,num_samples,snr=4,env_heterogenei
             node_value = torch.zeros(num_samples)
             for parent in graph.predecessors(node):
                 try:
-                    weight = graph.edges[(parent,node)].get('weight')
+                    weight = torch.tensor(graph.edges[(parent,node)].get('weight'))
                     assert weight is not None
                 except:
-                    weight = 2*torch.rand(1)-1 #random.choice([-1.,1.])
+                    weight = 2*torch.rand(1).squeeze()-1 #random.choice([-1.,1.])
                 if node!=target_node:
-                    weight += (2*torch.rand(1)-1)*env_heterogeneity #random environment variable U[-env_het,+env_het]   
+                    weight += (2*torch.rand(1).squeeze()-1)*env_heterogeneity #random environment variable U[-env_het,+env_het]   
                 node_value += weight*data[:,node_to_idx[parent]]
-                graph.edges[(parent,node)]['weight'] = weight            
+                graph.edges[(parent,node)]['weight'] = weight.item()
+                            
             
             signal_power = torch.var(node_value) + torch.mean(node_value)**2
             noise_power = noise_to_signal_ratio*signal_power
-            node_value += torch.normal(torch.tensor(0.),noise_power,size=node_value.shape) #standard normal noise fixed to the noise_to_signal_ratio
+            node_value += torch.normal(torch.tensor(0.),torch.sqrt(noise_power),size=node_value.shape) #standard normal noise fixed to the noise_to_signal_ratio
             #node_value = torch.sigmoid(1.*node_value).float()
             if not graph.nodes[node].get('cts_data'):
                 outcome = torch.bernoulli(torch.sigmoid(node_value))
@@ -121,34 +130,9 @@ def generate_data_from_graph(graph,target_node,num_samples,snr=4,env_heterogenei
             node_to_idx[node] = N
             N+=1
     
-    """for node in ordered_nodes_:
-        if not graph.nodes[node].get('cts_data'):
-            #binary_outcome = (data[:,node_to_idx[node]]>=0.5).float()
-            #binary_outcome = torch.abs(binary_outcome-torch.bernoulli(torch.full(binary_outcome.shape,0.15)))
-            #data[:,node_to_idx[node]] = binary_outcome
-            outcome = torch.bernoulli(torch.sigmoid(data[:,node_to_idx[node]]))
-            noise = torch.bernoulli(torch.full(outcome.shape,0.)) 
-            data[:,node_to_idx[node]] = torch.abs(outcome - noise)
-            #data[:,node_to_idx[node]] = torch.bernoulli(torch.sigmoid(data[:,node_to_idx[node]]))"""
-
-    #visualising the decision boundaries
-    """x_axis = list(data[:,node_to_idx[list(graph.predecessors(target_node))[-1]]])
-    y_axis = list(data[:,node_to_idx[target_node]])
-    d = zip(x_axis,y_axis)
-    x_1 = [x.item() for x,y in zip(x_axis,y_axis) if y.item()==1]
-    x_0 = [x.item() for x,y in zip(x_axis,y_axis) if y.item()==0]
-    y_1 = [y.item() for x,y in zip(x_axis,y_axis) if y.item()==1]
-    y_0 = [y.item() for x,y in zip(x_axis,y_axis) if y.item()==0]
-    
-    plt.scatter(x_1,y_1,label='positive class')
-    plt.scatter(x_0,y_0,label='negative class')
-    plt.xlabel("causal parent")
-    plt.ylabel("target")
-    plt.legend()
-    plt.show()"""
     return data,node_to_idx
 
-def generate_data(num_nodes,num_edges,p_cts,num_samples,num_envs,batch_size=100,snr=4,env_sample_ratio=1,env_heterogeneity=1):
+def generate_data(num_nodes,num_edges,p_cts,num_samples,num_envs,batch_size=100,snr=4,env_sample_ratio=1,env_heterogeneity=1,draw_graph=False):
     try:
         assert(len(env_sample_ratio)==num_envs)
     except:
@@ -157,10 +141,12 @@ def generate_data(num_nodes,num_edges,p_cts,num_samples,num_envs,batch_size=100,
     while not possible_targets:
         G,possible_targets = generate_random_graph(num_nodes,num_edges,p_cts)
     #target_node = np.random.choice(possible_targets)
-    target_node = possible_targets[np.argmax([G.in_degree(node) for node in possible_targets])] #select the node with maximum num of parents
+    #target_node = possible_targets[np.argmax([G.in_degree(node) for node in possible_targets])] #select the node with maximum num of parents
+    target_node = 0
+    G = generate_core_graph(num_parents=3,num_children=2)
+    G = generate_random_graph(num_nodes=6,num_edges=5,p_cts=p_cts,G=G)[0] #adding more nodes and edges to the core graph
     G.nodes[target_node]['cts_data'] = False #makes the target categorical
-    #nx.draw(G, with_labels=True)
-    #plt.show()
+    print(f"target node: {target_node}")
 
     #train data
     train_envs = []
@@ -184,6 +170,19 @@ def generate_data(num_nodes,num_edges,p_cts,num_samples,num_envs,batch_size=100,
         train_envs.append(DataLoader(TensorDataset(X,y),batch_size=batch_size))
         graphs.append(G.copy())
         NODE_TO_INDICES.append(node_to_idx)
+        
+        #print(f"Edges: {G.edges(data=True)}")
+        #Drawing the graph for each environment
+        if draw_graph == True:
+            plt.figure(figsize=(10, 8))
+            pos = nx.spring_layout(G,k=0.5)
+            nx.draw(G, pos,with_labels=True, node_color='lightblue', node_size=1000, font_size=10)
+            edge_labels = nx.get_edge_attributes(G, 'weight')
+            edge_labels = {k: f"{v:.2f}" for k, v in edge_labels.items()} 
+            nx.draw_networkx_edge_labels(G, pos,edge_labels=edge_labels, font_color='red')
+            plt.title("Graph with Edge Weights")
+            plt.show()
+    print(f"Node to Index map: {node_to_idx}")
 
     X_train_raw,y_train_raw = torch.cat(X_train_raw,dim=0),torch.cat(y_train_raw,dim=0)
     train_loader = DataLoader(TensorDataset(X_train_raw,y_train_raw),batch_size=batch_size)
@@ -202,112 +201,51 @@ def generate_data(num_nodes,num_edges,p_cts,num_samples,num_envs,batch_size=100,
 
     return {'train_envs': train_envs, 'train_loader':train_loader, 'train_raw': (X_train_raw,y_train_raw),
             'test_loader':test_loader, 'test_raw':(X_test_raw,y_test_raw), 
-            'target_node':target_node, 'GRAPHS':graphs, 'node_to_idx':node_to_idx}
+            'target_node':target_node, 'GRAPHS':graphs, 'node_to_idx':node_to_idx,'NODE_TO_INDICES':NODE_TO_INDICES}
 
 #visualise data
-"""data = generate_data(5,6,0.6,2000,3)
-X_train_raw,y_train_raw = data['train_raw']
-graphs = data['GRAPHS']
-IDX = data['NODE_TO_INDICES']
-
-df = pd.DataFrame(np.concatenate([X_train_raw,y_train_raw.reshape(-1,1)],axis=1))
-print(f"target node: {data['target_node']}")
-print(IDX)
-for G in graphs:
-    print(G.edges(data=True))
-    print(G.nodes(data=True))
-
-print(df.head(10))
-print(df.describe())
-#nx.draw(G, with_labels=True)
-#plt.show()"""
-
-def experiment(num_trials,input_dim,data,max_depth=3,save_results=False):
-    #print("Running Experiment 1..")
+"""
+def visualise_data():
+    data = generate_data(5,6,0.6,2000,3,draw_graph=True)
     X_train_raw,y_train_raw = data['train_raw']
-    X_test_raw,y_test_raw = data['test_raw']
-    train_loader = data['train_loader']
-    train_envs = data['train_envs']
-    test_loader = data['test_loader']
-
-    target_node = data['target_node']
+    graphs = data['GRAPHS']
+    IDX = data['NODE_TO_INDICES']
     node_to_idx = data['node_to_idx']
-    target_idx = node_to_idx[target_node]
-    G = data['GRAPHS'][0]
-    causal_parents = list(G.predecessors(target_node))
-    causal_parents_idx = []
-    for node in causal_parents:
-        idx = node_to_idx[node]
-        if idx < target_idx:
-            causal_parents_idx.append(idx)
-        else:
-            causal_parents_idx.append(idx-1)
-    causal_features = np.zeros(X_train_raw.shape[1])
-    causal_features[causal_parents_idx] = 1
+    target_node = data['target_node']
+    graph = graphs[0]
 
-    hard_tree_lst = []
-    random_forest_lst = []
-    inv_tree_lst = []
-    oracle_tree_lst = []
-    fwd_count,bwd_count = 0,0
-    print(f"causal features {causal_features}")
-    for trial in range(num_trials):
-        hard_tree,random_forest = DecisionTreeClassifier(max_depth=max_depth), RandomForestClassifier(n_estimators=10)
-        inv_tree,oracle_tree = DecisionTreeClassifier(max_depth=max_depth), DecisionTreeClassifier(max_depth=max_depth)
+    df = pd.DataFrame(np.concatenate([X_train_raw,y_train_raw.reshape(-1,1)],axis=1))
+    print(f"target node: {data['target_node']}")
+    print(f"Node to Index map: {node_to_idx}")
+    print(f"Node to Indices map: {IDX}")
+    for G in graphs:
+        print(G.edges(data=True))
+        print(G.nodes(data=True))
 
-        inv_features_fwd = invariant_feature_selection(train_envs,max_depth,output_dim=2,forward=True)
-        inv_features_bwd = invariant_feature_selection(train_envs,max_depth,output_dim=2,forward=False)
-        #print(f"forward algo: {inv_features_fwd}")
-        #print(f"backward algo: {inv_features_bwd}")
-        fwd_count+= np.all(inv_features_fwd==causal_features)
-        bwd_count+= np.all(inv_features_bwd==causal_features)
-
-        oracle_tree.fit(causal_features*X_train_raw,y_train_raw)
-        inv_tree.fit(inv_features_fwd*X_train_raw,y_train_raw)
-        hard_tree.fit(X_train_raw,y_train_raw)
-        random_forest.fit(X_train_raw,y_train_raw)
-
-        tree_preds,forest_preds = hard_tree.predict(X_test_raw),random_forest.predict(X_test_raw)
-        inv_tree_preds,oracle_tree_preds = inv_tree.predict(X_test_raw),oracle_tree.predict(X_test_raw)
-        inv_tree_acc,oracle_tree_acc = accuracy_score(y_test_raw,inv_tree_preds),accuracy_score(y_test_raw,oracle_tree_preds)
-        tree_acc, forest_acc = accuracy_score(y_test_raw,tree_preds),accuracy_score(y_test_raw,forest_preds)
-
-        oracle_tree_lst.append(oracle_tree_acc)
-        inv_tree_lst.append(inv_tree_acc)
-        hard_tree_lst.append(tree_acc)
-        random_forest_lst.append(forest_acc)
-
-    print(f"hard tree acc: {100*np.mean(hard_tree_lst):0.2f}%")
-    print(f"random forest acc: {100*np.mean(random_forest_lst):.2f}%")
-    print(f"fwd algorithm acc: {100*fwd_count/num_trials:0.2f}%")
-    print(f"bwd algorithm acc: {100*bwd_count/num_trials:0.2f}%")
-    print(f"invariant tree acc: {100*np.mean(inv_tree_lst):0.2f}%")
-    print(f"oracle tree acc: {100*np.mean(oracle_tree_lst):0.2f}%")
-
-    #results_file_path = os.path.join(curr_dir,'results/random-DAGs-experiment-1.pickle')
-
-    models = ['hard tree', 'random forest', 'invariant tree','oracle tree']
-    acc = [100*np.mean(hard_tree_lst),100*np.mean(random_forest_lst),100*np.mean(inv_tree_lst),100*np.mean(oracle_tree_lst)]
-    """if save_results:
-        with open(results_file_path,"wb") as file:
-            pickle.dump({'models':models,'accuracy':acc,'hard_tree':hard_tree},file)"""
+    print(df.head(10))
+    print(df.describe())
+    #nx.draw(G, with_labels=True)
+    x_axis = list(data[:,node_to_idx[list(graph.predecessors(target_node))[-1]]])
+    y_axis = list(data[:,node_to_idx[target_node]])
+    d = zip(x_axis,y_axis)
+    x_1 = [x.item() for x,y in zip(x_axis,y_axis) if y.item()==1]
+    x_0 = [x.item() for x,y in zip(x_axis,y_axis) if y.item()==0]
+    y_1 = [y.item() for x,y in zip(x_axis,y_axis) if y.item()==1]
+    y_0 = [y.item() for x,y in zip(x_axis,y_axis) if y.item()==0]
     
-    colours = ['green','red','orange','blue']
-    plt.bar(models,acc,color=colours)
-    plt.title(f"Random DAG-{input_dim+1}-nodes")
-    plt.xlabel("model")
-    plt.ylabel("test accuracy (%)")
-
-    if save_results:
-        plot_file_path = os.path.join(curr_dir,f'plots/random-DAGs-experiment-{input_dim+1}-nodes')
-        plt.savefig(plot_file_path)
+    plt.scatter(x_1,y_1,label='positive class')
+    plt.scatter(x_0,y_0,label='negative class')
+    plt.xlabel("causal parent")
+    plt.ylabel("target")
+    plt.legend()
+    plt.show()
     #plt.show()
-
-    return acc,fwd_count,bwd_count
+    
+"""
 
 def eval_causal_discovery(true_features,selected_features):
-    true_set = set(tuple(true_features))
-    selected_set = set(tuple(selected_features))
+    true_set = set(true_features)
+    selected_set = set(selected_features)
 
     tp = len(true_set.intersection(selected_set))
     fp = len(selected_set.difference(true_set))
@@ -347,6 +285,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             causal_features.append(idx)
         else:
             causal_features.append(idx-1)
+    print(f"Causal features: {causal_features}")
 
     #result collection
     test_performance_results = {'lasso':[],'best_subset':[],'best_inv_subset':[],'fwd_stepwise':[],
@@ -386,8 +325,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_perfomance_results['lasso'].append(accuracy_score(y_test_raw,lasso_preds))
             f1 = eval_causal_discovery(causal_features,lasso_features)['F1-Score']
             causal_discovery_results['lasso'].append(f1)
-            for warning_message in w:
-                print(f"LASSO: {warning_message.message}")
+            print(f"LASSO: {lasso_features}")
 
         #forward stepwise
         with warnings.catch_warnings(record=True) as w:
@@ -400,8 +338,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_performance_results['fwd_stepwise'].append(accuracy_score(y_test_raw,sfs_preds))
             f1 = eval_causal_discovery(causal_features,sfs_features)['F1-Score']
             causal_discovery_results['fwd_stepwise'].append(f1)
-            for warning_message in w:
-                print(f"FORWARD STEPWISE: {warning_message.message}")
+            print(f"FORWARD STEPWISE: {sfs_features}")
 
         #best subset selection
         with warnings.catch_warnings(record=True) as w:
@@ -414,8 +351,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_performance_results['best_subset'].append(accuracy_score(y_test_raw,best_subset_preds))
             f1 = eval_causal_discovery(causal_features,best_features)['F1-Score']
             causal_discovery_results['best_subset'].append(f1)
-            for warning_message in w:
-                print(f"BEST SUBSET: {warning_message.message}")
+            print(f"BEST SUBSET: {best_features}")
 
         #best invariant subset selection
         with warnings.catch_warnings(record=True) as w:
@@ -428,8 +364,8 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_performance_results['best_inv_subset'].append(accuracy_score(y_test_raw,best_inv_preds))
             f1 = eval_causal_discovery(causal_features,best_inv_features)['F1-Score']
             causal_discovery_results['best_inv_subset'].append(f1)
-            for warning_message in w:
-                print(f"BEST INVARIANT SUBSET: {warning_message.message}")
+            print(f"BEST INVARIANT SUBSET: {best_inv_features}")
+
 
         #invariant forward stepwise
         with warnings.catch_warnings(record=True) as w:
@@ -442,8 +378,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_performance_results['inv_fwd_stepwise'].append(accuracy_score(y_test_raw,ifs_preds))
             f1 = eval_causal_discovery(causal_features,ifs_features)['F1-Score']
             causal_discovery_results['inv_fwd_stepwise'].append(f1)
-            for warning_message in w:
-                print(f"INVARIANT FORWARD STEPWISE: {warning_message.message}")
+            print(f"INVARIANT FORWARD STEPWISE: {ifs_features}")
 
         #invariant backward stepwise
         with warnings.catch_warnings(record=True) as w:
@@ -456,8 +391,7 @@ def evaluate_feature_selection_methods(num_trials,data,save_as=None):
             #test_performance_results['inv_bwd_stepwise'].append(accuracy_score(y_test_raw,ibs_preds))
             f1 = eval_causal_discovery(causal_features,ibs_features)['F1-Score']
             causal_discovery_results['inv_bwd_stepwise'].append(f1)
-            for warning_message in w:
-                print(f"INVARIANT BACKWARD STEPWISE: {warning_message.message}")
+            print(f"INVARIANT BACKWARD STEPWISE: {ibs_features}")
 
     return test_performance_results,causal_discovery_results
 
@@ -478,31 +412,32 @@ def compute_error_bars(results:dict,confidence=0.95):
 
     return results_with_error_bars
 
-def run_experiment(n_nodes,enr,num_envs,sample_size,snr,env_sample_ratio,env_heterogeneity=1,p_cts=0.6,num_trials=1):
+def run_experiment(n_nodes,enr,num_envs,sample_size,snr,env_sample_ratio,env_heterogeneity=1,p_cts=0.6,num_trials=1,print_data=False):
     data = generate_data(num_nodes=n_nodes,num_edges=enr*n_nodes,p_cts=p_cts,num_samples=sample_size,num_envs=num_envs,snr=snr,
                          batch_size=sample_size,env_sample_ratio=env_sample_ratio,env_heterogeneity=env_heterogeneity)
     X_train_raw,y_train_raw = data['train_raw']
-    G = data['GRAPHS'][0]
-    df = pd.DataFrame(np.concatenate([X_train_raw,y_train_raw.reshape(-1,1)],axis=1))
-    print(df.head(10))
-    print(df.describe())
+    if print_data:
+        df = pd.DataFrame(np.concatenate([X_train_raw,y_train_raw.reshape(-1,1)],axis=1))
+        print(df.head(10))
+        print(df.describe())
     
     return evaluate_feature_selection_methods(num_trials=num_trials,data=data)
-    
+
+curr_dir = os.path.dirname(os.path.abspath(__file__))
 run_grand_experiment = True
 save_results = True
 results_file_path = os.path.join(curr_dir,'results/random-DAGs-experiment.pickle')
 model_list = ['best_inv_subset','inv_fwd_stepwise','inv_bwd_stepwise','best_subset','fwd_stepwise','lasso']
 results = []
 if run_grand_experiment:
-    for enr in [1,2,3]:
-        for env_heterogeneity in [0.1,1]:
+    for enr in [1]:
+        for env_heterogeneity in [1]:
             n_nodes = 10
             #enr = 1.2
             snr = 2
             env_sample_ratio = 1
             #env_heterogeneity = 1
-            for log_size in range(6,11):
+            for log_size in range(7,11):
                 sample_size = 2**log_size
                 test_results_ = {k:[] for k in model_list}
                 causal_discovery_results_ = {k:[] for k in model_list}
@@ -538,8 +473,8 @@ if run_grand_experiment:
             with open(results_file_path,"wb") as file:
                 pickle.dump(results,file)
 
-with open(results_file_path,"rb") as file:
-    results = pickle.load(file)
+#with open(results_file_path,"rb") as file:
+    #results = pickle.load(file)
 
 #plot
 df = pd.DataFrame(results)
@@ -551,7 +486,7 @@ df_filtered['model'] = df_filtered['model'].cat.remove_unused_categories()
 
 
 colour_list = accent_palette_orig = sns.color_palette('Accent', n_colors=len(model_list)).as_hex()[::-1]
-filtered_models = ['inv_bwd_stepwise','fwd_stepwise','lasso']
+filtered_models = ['inv_fwd_stepwise','fwd_stepwise','lasso']
 custom_colours = {method:colour for method,colour in zip(model_list,colour_list)}
 #custom_colours = {'best_inv_subset':colour_list[0],'inv_fws_stepwise':colour_list[1],'best_subset':colour_list[3],'lasso':colour_list[5]}
 

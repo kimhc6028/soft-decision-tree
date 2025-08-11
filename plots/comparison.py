@@ -6,7 +6,7 @@ from src.model import SoftDecisionTree
 from sklearn.tree import DecisionTreeClassifier
 import torch
 from torch.utils.data import DataLoader, TensorDataset
-from src.utils import SoftTreeArgs
+from utils.general import SoftTreeArgs
 
 #Deterministic Function
 NUM_ENVS = 10
@@ -37,7 +37,7 @@ for trial in range(NUM_TRIALS):
         soft_tree_erm.train_erm(erm_dataloader,epoch)
     print(f"IRM Training {trial+1}")
     for epoch in range(1,NUM_EPOCHS+1):
-        soft_tree_irm.train_irm(envs,epoch,penalty_anneal_iters=50,l1_weight=0.01,max_one_weight=0.1)
+        soft_tree_irm.train_irm(envs,epoch,penalty_anneal_iters=50,l1_weight_feat=10,l1_weight_tree=10)
     
     erm_test_accuracy.append(soft_tree_erm.test_(test_loader,print_result=False,return_acc=True))
     irm_test_accuracy.append(soft_tree_irm.test_(test_loader,print_result=False,return_acc=True))

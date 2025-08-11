@@ -246,10 +246,16 @@ def compute_error_bars(results:dict,confidence=0.95):
 with open("experiments/synthetic/results/coloured-mnist","rb") as file:
      acc = pickle.load(file) 
 
+plt.violinplot([acc[model] for model in acc.keys()],showmeans=True,showextrema=True)
+plt.title('OOD Performance (Coloured-MNIST)', fontsize=16)
+plt.xlabel('Model', fontsize=12)
+plt.ylabel('Accuracy (%)', fontsize=12)
+plt.grid(axis='y', linestyle='--', alpha=0.7)
+plt.xticks(rotation=0, ha='center',labels=[model for model in acc.keys()],ticks=range(1,len(acc)+1))
+plt.show()
 results_with_error_bars = compute_error_bars(acc) #diictonary with model name as keys and (low,mean,upper) values as values
 x_axis = list(results_with_error_bars.keys())
 y_mean = [results_with_error_bars[k][1] for k in x_axis]
-print(y_mean)
 y_lower = [results_with_error_bars[k][0] for k in x_axis]
 y_upper = [results_with_error_bars[k][2] for k in x_axis]
 yerr_lower = np.array(y_mean) - np.array(y_lower)
